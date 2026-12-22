@@ -42,6 +42,7 @@ SHARED_DIRS = [
     "agents",
     "commands",
     "skills",
+    "rules",          # since 2.1.347 a session with CLAUDE_CONFIG_DIR doesn't read ~/.claude/rules
     "skill",
     "plugins",
     "output-styles",

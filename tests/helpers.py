@@ -31,7 +31,7 @@ class IsolatedHome(unittest.TestCase):
         post.start()
         self.addCleanup(post.stop)
         # Never spawn real background usage fetches from the status line.
-        bg = mock.patch("cas.statusline.refresh_others")
+        bg = mock.patch("cas.statusline.refresh_usage")
         bg.start()
         self.addCleanup(bg.stop)
         self._tmp = tempfile.TemporaryDirectory()

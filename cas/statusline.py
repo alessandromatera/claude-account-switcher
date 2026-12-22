@@ -6,7 +6,11 @@ every other cas command knows this account's live usage for free), remembers the
 (so `cas handoff` can resume it on another account), fetches the other accounts' usage in the
 background when it's out of date (it shows on a later refresh), and prints one line:
 
-    work 5h 58% left ↻14:20 · wk 76% ↻Fri 10:00 · ⟲1 │ next: personal 5h 100% · wk 41% ↻Sat 09:00
+    work ctx 34% 340k/1M · 5h 58% left ↻14:20 · wk 76% ↻Fri 10:00 · ⟲1 │ next: personal 5h 100% · wk 41% ↻Sat 09:00
+
+`ctx` is how full this conversation's context window is (dim, yellow from 60 %, red from 80 %);
+it shows once the first reply is in. The color counts against the point where Claude Code compacts
+the conversation, when that comes before the window is full.
 
 Every account shows its 5 hours and its week, each with when it resets (a 5-hour window not
 opened yet has no reset: it starts with use).
@@ -39,7 +43,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import agents as subagents
 from . import keychain, picker, resets
@@ -85,6 +89,34 @@ def _week(e: Any, now: float, c: Any) -> Optional[str]:
     return c(_low(wl), f"wk {wl:.0f}%" + (f" ↻{_when(e.week_resets, now)}" if e.week_resets else ""))
 
 
+def _tokens(n: float) -> str:
+    """`340k`, `1M`."""
+    return f"{n / 1e6:.3g}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
+
+
+def context_used(data: Any) -> Optional[Tuple[str, float]]:
+    """How full this conversation's context window is, from Claude Code's stdin: `ctx 34% 340k/1M`,
+    and the percentage that colors it.
+
+    Since 2.1.336 `used_percentage` counts against the auto-compact window, which can be smaller
+    than `context_window_size`: right for the color, but the text's percentage has to match its tokens."""
+    cw = data.get("context_window") if isinstance(data, dict) else None
+    if not isinstance(cw, dict):
+        return None
+    pct = cw.get("used_percentage")
+    if not isinstance(pct, (int, float)):
+        return None
+    size = cw.get("context_window_size")
+    used = cw.get("total_input_tokens")
+    if isinstance(size, (int, float)) and size > 0 and isinstance(used, (int, float)):
+        return f"ctx {100 * used / size:.0f}% {_tokens(used)}/{_tokens(size)}", pct
+    return f"ctx {pct:.0f}%", pct
+
+
+def _ctx_color(pct: float) -> str:
+    return "31" if pct >= 80 else ("33" if pct >= 60 else "2")
+
+
 def _old(sec: float) -> str:
     return f"{int(sec // 60)}m old" if sec < 5400 else f"{int(sec // 3600)}h old"
 
@@ -107,11 +139,12 @@ def _room(cfg: Config, e: Any, now: float, c: Any, mark: str = "") -> str:
     return out
 
 
-def refresh_others(cfg: Config, p: Profile) -> None:
-    """Keep the other accounts' usage current during the session (this one's comes on stdin)."""
+def refresh_usage(cfg: Config) -> None:
+    """Keep every account's usage current during the session. This one's comes on stdin, so it is
+    fetched only when stdin brought nothing newer for a while: no reply yet, or old numbers repeated."""
     from .cli import refresh_in_background  # cli imports this module lazily: no cycle
 
-    refresh_in_background(cfg, skip=[p.name])
+    refresh_in_background(cfg)
 
 
 def _record(p: Profile, data: Dict[str, Any], now: float) -> None:
@@ -218,13 +251,15 @@ def waiting(cfg: Config, b: picker.Blocked, now: float, c: Any) -> str:
 
 def render(cfg: Config, p: Optional[Profile], now: Optional[float] = None, color: bool = True,
            keychain_locked: bool = False, outside: Optional[Profile] = None, fix: str = "",
-           agents: Sequence[subagents.Agent] = ()) -> str:
+           agents: Sequence[subagents.Agent] = (), context: Optional[Tuple[str, float]] = None) -> str:
     now = time.time() if now is None else now
     c = _c if color else (lambda _code, s: s)
     if p is None:
         return c("2", "cas: this config dir is not a cas profile")
     e = effective(best_snapshot(p), now)
     parts = [c("1", p.name)]
+    if context:
+        parts.append(c(_ctx_color(context[1]), context[0]))
     if e.five_pct is None:
         parts.append(c("2", "5h ?"))
     else:
@@ -312,10 +347,15 @@ def main(raw: str, cfg: Optional[Config] = None, env: Optional[Dict[str, str]] =
         found = session_agents(data)
     except Exception:
         found = []  # a status line must never break over this
-    ours = render(cfg, p, now, keychain_locked=locked, outside=outside, fix=fix, agents=found)
+    try:
+        ctx = context_used(data)
+    except Exception:
+        ctx = None  # a status line must never break over this
+    ours = render(cfg, p, now, keychain_locked=locked, outside=outside, fix=fix, agents=found,
+                  context=ctx)
     if p is not None:
         try:
-            refresh_others(cfg, p)  # shows on a later refresh, once the fetch is back
+            refresh_usage(cfg)  # shows on a later refresh, once the fetch is back
         except Exception:
             pass  # a status line must never break over this
     chain = cfg.settings.get("statusline_chain")

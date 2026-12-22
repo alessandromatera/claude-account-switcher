@@ -17,6 +17,7 @@ class ProfilesTest(IsolatedHome):
     def test_create_links_and_seed(self):
         (self.hub / "settings.json").write_text(json.dumps({"model": "opus"}))
         (self.hub / "CLAUDE.md").write_text("# shared memory\n")
+        (self.hub / "rules").mkdir()
         (self.hub / "plugins").mkdir()
         p = self.make()
         for d in ("projects", "agents", "commands", "skills", "plugins"):
@@ -26,6 +27,7 @@ class ProfilesTest(IsolatedHome):
         self.assertFalse((p.dir / "settings.json").is_symlink(), "files are copied, never symlinked")
         self.assertEqual(self.read_json(p.dir / "settings.json"), {"model": "opus"})
         self.assertEqual((p.dir / "CLAUDE.md").read_text(), "# shared memory\n")
+        self.assertEqual((p.dir / "rules").resolve(), (self.hub / "rules").resolve())
         seeded = self.read_json(p.global_json)
         self.assertTrue(seeded["hasCompletedOnboarding"])
         self.assertEqual(seeded["theme"], "dark")

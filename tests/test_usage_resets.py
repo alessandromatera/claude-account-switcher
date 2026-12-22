@@ -165,6 +165,37 @@ class SourcesTest(IsolatedHome):
         self.assertEqual(resets.best_status(hub).count(), 3)
         self.assertEqual(usage.best_snapshot(hub).seven_day.pct, 1, "stale readings are not recorded")
 
+    def test_idle_session_repeating_old_numbers_is_not_a_reset(self):
+        """Regression (Claude Code 2.1.355): an idle session's status line runs again when a window
+        resets, with the 5-hour entry gone and the week as it was hours ago. That was recorded as
+        usage falling, i.e. a reset, and every true reading of the open window was then refused."""
+        hub = Config.load().hub()
+        resets.set_manual(hub, 4, "full")
+        t = time.time()
+        w5, week = t + 2 * 3600, t + 3 * 86400
+
+        def rec(dt, src, five, pct7):
+            return usage.record_snapshot(hub.name, usage.Snapshot(t + dt, src, usage.Window(*five),
+                                                                   usage.Window(pct7, week), "acct-hub"))
+        self.assertTrue(rec(10, "statusline", (60, w5), 37))
+        self.assertFalse(rec(20, "statusline", (None, None), 17), "idle since an earlier window")
+        self.assertFalse(rec(30, "statusline", (20, w5), 25), "idle since earlier in this window")
+        self.assertFalse(rec(35, "statusline", (90, t - 60), 30), "a window that ended")
+        self.assertTrue(rec(40, "statusline", (68, w5), 39))
+        self.assertEqual(resets.best_status(hub).count(), 4)
+        self.assertEqual(usage.best_snapshot(hub).five_hour.pct, 68)
+        self.assertTrue(rec(6 * 3600, "statusline", (3, w5 + 5 * 3600), 40), "the next window")
+
+    def test_live_reading_repairs_a_window_wrongly_taken_for_cleared(self):
+        hub = Config.load().hub()
+        t = time.time()
+        w5, week = t + 2 * 3600, usage.Window(39, t + 3 * 86400)
+        usage.update_state(hub.name, reset_windows=[w5])
+        snap = lambda dt, src: usage.Snapshot(t + dt, src, usage.Window(68, w5), week, "acct-hub")
+        self.assertFalse(usage.record_snapshot(hub.name, snap(1, "statusline")))
+        self.assertTrue(usage.record_snapshot(hub.name, snap(2, "live")))
+        self.assertTrue(usage.record_snapshot(hub.name, snap(3, "statusline")))
+
     def test_reading_before_the_endpoint_counted_a_ping_is_dropped(self):
         hub = Config.load().hub()
         t = time.time()

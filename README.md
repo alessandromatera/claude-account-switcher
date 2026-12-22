@@ -6,7 +6,7 @@ its limit, it moves the conversation to the next one. It can also open the 5-hou
 start working, with a tiny Haiku message, so the resets land where they help.
 
 No dependencies: Python 3.9+ standard library. Built for macOS (launchd, Keychain). Checked
-against Claude Code 2.1.330.
+against Claude Code 2.1.330; usage and the status line again on 2.1.355.
 
 > An independent tool, not made or endorsed by Anthropic. It relies on Claude Code internals
 > that can change in any release (see [Notes](#notes)).
@@ -188,7 +188,7 @@ its login, caches and background agents stay separate. What you build up is shar
 
 | Shared by symlink | Shared by sync | Per account |
 |---|---|---|
-| `projects/` (transcripts + auto-memory), `skills/`, `agents/`, `commands/`, `plugins/`, `output-styles/`, `hooks/`, `todos/`, `plans/`, `file-history/`, `agent-memory/` | `settings.json`, `CLAUDE.md`, `keybindings.json`, user-scope MCP servers | login, `.claude.json`, sessions/daemon/jobs, prompt history |
+| `projects/` (transcripts + auto-memory), `skills/`, `agents/`, `commands/`, `rules/`, `plugins/`, `output-styles/`, `hooks/`, `todos/`, `plans/`, `file-history/`, `agent-memory/` | `settings.json`, `CLAUDE.md`, `keybindings.json`, user-scope MCP servers | login, `.claude.json`, sessions/daemon/jobs, prompt history |
 
 Files are synced instead of symlinked because Claude Code refuses to write settings through a
 symlink. The sync is three-way: `cas` keeps the last synced copy as a base. When both sides edited
@@ -311,7 +311,8 @@ work      ·····██████████▓▓▓▓▓▓▓▓▓▓
 Freshest source wins, and every number shows its source and age:
 
 1. **status line**: Claude Code hands the current account's `rate_limits` to the status line on
-   every refresh; `cas statusline` records them.
+   every refresh; `cas statusline` records them. They are the numbers of that session's last
+   response, so an idle session repeats old ones: `cas` drops a reading that goes backwards.
 2. **Claude Code's cache**: `cachedUsageUtilization` and `unusedLimitResetStatusCache` in each
    profile's `.claude.json`.
 3. **live**: `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1`, the endpoint `/usage`
@@ -361,7 +362,7 @@ Per profile: `cas set work --label "Work Max" --model sonnet --disable`.
   subagent transcripts (`<session>/subagents/agent-<id>.jsonl` and `.meta.json`), and, for `cas send`,
   where a conversation lives (`projects/<resolved folder>/<session>.jsonl`, `file-history/<session>/`)
   and the `CLAUDE_CODE_SESSION_ID` a session gives its commands. It was
-  checked against 2.1.330. If an update changes one of them, `cas` falls back to the remaining
+  checked against 2.1.330, and usage, the status line and the subagent files again on 2.1.355. If an update changes one of them, `cas` falls back to the remaining
   sources, and `cas doctor` shows what broke.
 - Each account logs in normally from this machine; `cas` doesn't hide or spoof anything. Check that
   the way you use several subscriptions fits Anthropic's terms for your plans.

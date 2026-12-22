@@ -82,7 +82,7 @@ class CliTest(IsolatedHome):
         self.assertEqual(st["last_session"]["id"], "sess-1")
         self.assertEqual(st["usage"]["five_hour"]["pct"], 42)
         # the other accounts' usage is kept current during the session, not this one's (it comes on stdin)
-        self.assertEqual(statusline.refresh_others.call_args[0][1].name, "work")
+        self.assertEqual(statusline.refresh_usage.call_args[0][0], cfg)
         # a number that stayed old anyway (e.g. the fetch failed) says so
         now = time.time()
         usage.record_snapshot("default", usage.Snapshot(now - 1800, "live", usage.Window(8, now + 3600),
@@ -96,6 +96,26 @@ class CliTest(IsolatedHome):
                       statusline.render(cfg, p, now, color=False))
         # garbage input never raises
         self.assertIn("default", statusline.main("not json", cfg, {}))
+
+    def test_statusline_shows_context_window_used(self):
+        p = self.add_profile()
+        cfg = Config.load()
+        payload = {"session_id": "sess-1",
+                   "rate_limits": {"five_hour": {"used_percentage": 42, "resets_at": int(time.time()) + 3600}},
+                   "context_window": {"used_percentage": 34.4, "remaining_percentage": 65.6,
+                                      "total_input_tokens": 344000, "context_window_size": 1000000}}
+        out = statusline.main(json.dumps(payload), cfg, p.env({}))
+        self.assertIn("work", out)
+        self.assertIn("ctx 34% 344k/1M", out)
+        self.assertLess(out.index("ctx 34%"), out.index("58% left"))
+        # Claude Code >= 2.1.336: the percentage is of the auto-compact window (here 400k)
+        payload["context_window"].update(used_percentage=86, remaining_percentage=14)
+        self.assertIn("\033[31mctx 34% 344k/1M\033[0m", statusline.main(json.dumps(payload), cfg, p.env({})))
+        payload["context_window"] = {"used_percentage": None, "context_window_size": 200000}
+        self.assertNotIn("ctx", statusline.main(json.dumps(payload), cfg, p.env({})))  # before the first reply
+        payload["context_window"] = {"used_percentage": 85, "context_window_size": "x"}
+        out = statusline.main(json.dumps(payload), cfg, p.env({}))
+        self.assertIn("\033[31mctx 85%\033[0m", out)  # red near the top
 
     def test_statusline_suggests_handoff_at_limit(self):
         self.add_profile()
@@ -620,7 +640,8 @@ class CliTest(IsolatedHome):
         self.assertIn("click Reset there", out.getvalue())
         self.assertEqual(calls[1]["profile"], "default")
         self.assertEqual(calls[1]["args"][-2], "--resume", "resumes the conversation, no /limit-reset")
-        rc, out = run_cli("reset", "work", "--set", "2", "--expires", "2026-12-10")
+        rc, out = run_cli("reset", "work", "--set", "2", "--expires",
+                          time.strftime("%Y-%m-%d", time.localtime(time.time() + 18 * 86400)))
         self.assertIn("2 full resets", out)
 
     def test_plan_and_plist(self):

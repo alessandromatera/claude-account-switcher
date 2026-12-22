@@ -184,6 +184,32 @@ RESET_DEBOUNCE_S = 600  # one reset can show up as several drops while readings 
 PING_SETTLE_S = 120  # the usage endpoint takes a few seconds to count the window a ping opened
 
 
+def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
+    """A status line reading that is older than `old`, whatever its time says.
+
+    Claude Code gives the status line the numbers of that session's last response, however long
+    ago that was, and runs it again on its own (when a window resets, for one). So a session left
+    idle reports this morning's usage as if it were now. Within a window usage only grows, unless
+    a limit reset was used, and the status line alone can't tell the two apart: a reading that
+    went down is dropped, and the usage endpoint says which it was (statusline.refresh_usage).
+    """
+    if old.account_uuid and snap.account_uuid and old.account_uuid != snap.account_uuid:
+        return False
+    o5, n5 = old.five_hour.resets_at, snap.five_hour.resets_at
+    if o5 is not None and n5 is None:
+        return True  # Claude Code leaves out a window that has ended: its last response predates that
+    if o5 is not None and n5 is not None and abs(n5 - o5) >= 120:
+        return n5 < o5  # windows follow each other: the later one is the newer reading
+    for o, n in ((old.five_hour, snap.five_hour), (old.seven_day, snap.seven_day)):
+        if o.resets_at is None or n.resets_at is None:
+            continue
+        if n.resets_at < o.resets_at - 120:
+            return True
+        if n.resets_at < o.resets_at + 120 and o.pct is not None and n.pct is not None and n.pct < o.pct - 1:
+            return True  # (1 point: the sources round differently)
+    return False
+
+
 def record_snapshot(name: str, snap: Snapshot) -> bool:
     """Keep `snap` as this account's latest reading, unless it is older or stale. True if kept."""
     st = load_state(name)
@@ -192,10 +218,17 @@ def record_snapshot(name: str, snap: Snapshot) -> bool:
         return False
     cleared = [float(w) for w in st.get("reset_windows") or []]
     r = snap.five_hour.resets_at
-    if r is not None and r > snap.fetched_at and any(abs(r - w) < 120 for w in cleared):
+    if snap.source == "live":
+        # The endpoint knows: a window it reports was not cleared, whatever an earlier reading suggested.
+        if r is not None and any(abs(r - w) < 120 for w in cleared):
+            cleared = [w for w in cleared if abs(r - w) >= 120]
+            st["reset_windows"] = cleared
+    elif r is not None and r > snap.fetched_at and any(abs(r - w) < 120 for w in cleared):
         # Still describes the window a reset cleared: a stale reading (the status line repeats
         # Claude Code's last response headers until its next request). Recording it would flip
         # usage back up and make the next fresh reading look like another reset.
+        return False
+    if snap.source == "statusline" and old is not None and _repeats_older(old, snap):
         return False
     if (old is not None and old.source == "ping" and r is None and old.five_hour.resets_at is not None
             and old.five_hour.resets_at > snap.fetched_at and snap.fetched_at - old.fetched_at < PING_SETTLE_S):
