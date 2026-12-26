@@ -63,12 +63,11 @@ def _sha(path: Path) -> str:
 
 def _entries(path: Path, tail: Optional[int] = None) -> List[Dict[str, Any]]:
     with open(path, "rb") as fh:
-        if tail is not None:
-            end = fh.seek(0, 2)
-            fh.seek(max(0, end - tail))
+        end = fh.seek(0, 2)
+        fh.seek(0 if tail is None else max(0, end - tail))
         lines = fh.read().decode("utf-8", "replace").splitlines()
-    if tail is not None and len(lines) > 1:
-        lines = lines[1:]  # may start mid-line
+    if tail is not None and end > tail:
+        lines = lines[1:]  # starts mid-line
     out = []
     for line in lines:
         try:

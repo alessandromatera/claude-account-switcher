@@ -54,6 +54,10 @@ class MoveBetweenMachines(unittest.TestCase):
         t.write_text("".join(json.dumps(x) + "\n" for x in lines))
         return t
 
+    def test_the_folder_is_found_on_the_first_line_of_a_short_transcript(self):
+        t = self.transcript("laptop", [{"type": "user", "cwd": "/a/b"}, {"type": "ai-title", "aiTitle": "x"}])
+        self.assertEqual(transfer.transcript_cwd(t), "/a/b")
+
     def laptop_conversation(self):
         alice, cwd = str(self.homes["laptop"]), self.project("laptop")
         memory = f"{alice}/.claude/projects/{transfer.sanitize(cwd)}/memory/notes.md"
