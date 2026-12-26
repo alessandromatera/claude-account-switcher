@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import claudecode, cli, keychain, statusline, ui, usage
+from cas import claudecode, cli, keychain, schedule, statusline, ui, usage
 from cas.config import Config
 from tests.helpers import IsolatedHome, patch_cas
 
@@ -155,7 +155,7 @@ class KeychainTest(IsolatedHome):
         cfg = Config.load()
         with patch_cas("find_claude", return_value="/bin/claude"), \
                 mock.patch("subprocess.run") as run, redirect_stdout(io.StringIO()) as out:
-            self.assertFalse(cli.do_ping(cfg, self.p, None, False, False))
+            self.assertFalse(schedule.do_ping(cfg, self.p, None, False, False))
         run.assert_not_called()
         self.assertIn("locked", out.getvalue())
 

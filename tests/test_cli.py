@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from cas import (__version__, background, claudecode, cli, config, current, launchd, limits, planner, resets, runner,
-                 sessions, shared, shellhook, statusline, transcripts, ui, usage)
+                 schedule, sessions, shared, shellhook, statusline, transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -936,7 +936,7 @@ class CliTest(IsolatedHome):
         usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(10, now + 7200),
                                                       usage.Window(5, now + 86400), "acct-work"))
         with redirect_stdout(io.StringIO()) as buf:
-            self.assertTrue(cli.do_ping(cfg, p, None, False, False))
+            self.assertTrue(schedule.do_ping(cfg, p, None, False, False))
         self.assertIn("already open", buf.getvalue())
 
         self.write_json(usage.state_path("work"), {})
@@ -946,14 +946,14 @@ class CliTest(IsolatedHome):
                 patch_cas("refresh", side_effect=lambda p, s, live=None: (usage.best_snapshot(p), None)), \
                 mock.patch("time.sleep") as sleep, \
                 redirect_stdout(io.StringIO()):
-            self.assertTrue(cli.do_ping(cfg, p, None, False, False))
+            self.assertTrue(schedule.do_ping(cfg, p, None, False, False))
         argv = run.call_args[0][0]
-        self.assertEqual(argv[:4], ["/bin/claude", "-p", cli.PING_PROMPT, "--model"])
+        self.assertEqual(argv[:4], ["/bin/claude", "-p", schedule.PING_PROMPT, "--model"])
         self.assertEqual(run.call_args[1]["env"]["CLAUDE_CONFIG_DIR"], str(p.config_dir))
         snap = usage.best_snapshot(p)
         self.assertEqual(snap.source, "ping")
         self.assertAlmostEqual(snap.five_hour.resets_at, time.time() + 5 * 3600, delta=60)
-        self.assertEqual(sleep.call_count, len(cli.PING_SETTLE_WAITS), "kept asking for the exact reset")
+        self.assertEqual(sleep.call_count, len(schedule.PING_SETTLE_WAITS), "kept asking for the exact reset")
 
     def test_ping_waits_for_the_usage_endpoint_to_count_it(self):
         """Right after a ping the endpoint still shows no 5-hour window: that reading must not
@@ -979,7 +979,7 @@ class CliTest(IsolatedHome):
                 mock.patch("subprocess.run", return_value=fake), \
                 patch_cas("refresh", side_effect=live), mock.patch("time.sleep"), \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertTrue(cli.do_ping(cfg, p, None, False, False))
+            self.assertTrue(schedule.do_ping(cfg, p, None, False, False))
         self.assertEqual(calls, [None, True, True], "asked again after the reading that missed the window")
         snap = usage.best_snapshot(p)
         self.assertEqual((snap.source, snap.five_hour.resets_at), ("live", exact))
