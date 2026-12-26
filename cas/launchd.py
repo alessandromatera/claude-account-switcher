@@ -77,7 +77,7 @@ def installed() -> Dict[str, List[Dict[str, int]]]:
 
 
 def rename(old: str, new: str) -> bool:
-    """Move an installed schedule to a renamed profile."""
+    """Move an installed schedule to a renamed profile. When macOS refuses the new one, the old one stays."""
     path = plist_path(old)
     if not path.exists():
         return False
@@ -90,14 +90,17 @@ def rename(old: str, new: str) -> bool:
     data.update({"Label": f"{LABEL_PREFIX}{new}", "ProgramArguments": args,
                  "StandardOutPath": log, "StandardErrorPath": log})
     domain = f"gui/{os.getuid()}"
-    _launchctl("bootout", domain, str(path))
-    path.unlink()
     new_path = plist_path(new)
+    if new_path.exists():  # left by an earlier profile of that name
+        _launchctl("bootout", domain, str(new_path))
     with open(new_path, "wb") as f:
         plistlib.dump(data, f)
     r = _launchctl("bootstrap", domain, str(new_path))
     if r.returncode != 0:
+        new_path.unlink()
         raise RuntimeError(f"launchctl bootstrap failed for {new_path.name}: {r.stderr.strip() or r.stdout.strip()}")
+    _launchctl("bootout", domain, str(path))
+    path.unlink()
     return True
 
 

@@ -598,6 +598,23 @@ class CliTest(IsolatedHome):
             self.assertEqual(cli.prime_others(cfg, cfg.get("default"), cli.Style(False), now + 3600), [])
         self.assertIn("opening the 5-hour window of work", out.getvalue())
 
+    def test_rename_that_macos_refuses_changes_nothing(self):
+        self.add_profile()
+        ok, refused = mock.Mock(returncode=0), mock.Mock(returncode=5, stderr="Bootstrap failed", stdout="")
+        with mock.patch.object(launchd, "_launchctl", return_value=ok), \
+                mock.patch.object(launchd, "supported", return_value=True):
+            launchd.install("work", planner.calendar_entries([360], [1]), "/py", "/cas", "/bin")
+            before = launchd.plist_path("work").read_bytes()
+            with mock.patch.object(launchd, "_launchctl",
+                                   side_effect=lambda *a: refused if a[0] == "bootstrap" else ok) as ctl:
+                rc, out = run_cli("rename", "work", "gmail.com")
+        self.assertNotEqual(rc, 0)
+        self.assertIn("work", Config.load().profiles)
+        self.assertEqual(list(launchd.installed()), ["work"], "still the schedule of a profile that exists")
+        self.assertEqual(launchd.plist_path("work").read_bytes(), before)
+        self.assertNotIn(str(launchd.plist_path("work")), [a for c in ctl.call_args_list for a in c[0]],
+                         "and macOS still runs it")
+
     def test_rename_keeps_login_dir_state_and_schedule(self):
         p = self.add_profile()
         usage.update_state("work", last_ping={"ts": 1})
