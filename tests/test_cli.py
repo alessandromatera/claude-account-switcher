@@ -901,7 +901,7 @@ class CliTest(IsolatedHome):
             self.assertTrue(cli.do_ping(cfg, p, None, False, False))
         self.assertIn("already open", buf.getvalue())
 
-        usage.save_state("work", {})
+        self.write_json(usage.state_path("work"), {})
         fake = mock.Mock(returncode=0, stdout="ok\n", stderr="")
         with mock.patch.object(cli, "find_claude", return_value="/bin/claude"), \
                 mock.patch("subprocess.run", return_value=fake) as run, \

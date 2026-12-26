@@ -169,9 +169,7 @@ class KeychainTest(IsolatedHome):
         self.assertEqual(len(self.sec.calls), n, "cached")
 
         self.sec.locked = False
-        st = usage.load_state("work")
-        st["keychain_check"]["at"] = 0
-        usage.save_state("work", st)
+        usage.change_state("work", lambda st: st["keychain_check"].update(at=0))
         self.assertNotIn("Keychain", statusline.main("{}", cfg, self.p.env({})))
 
     def test_live_usage_names_the_locked_keychain(self):

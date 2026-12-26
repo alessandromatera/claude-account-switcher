@@ -17,16 +17,19 @@ which is what the tests use.
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 HUB_PROFILE_DEFAULT_NAME = "default"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -185,6 +188,58 @@ def write_text_atomic(path: Path, text: str, mode: Optional[int] = None) -> None
 
 def write_json_atomic(path: Path, data: Any, mode: Optional[int] = None) -> None:
     write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode)
+
+
+LOCK_WAIT_S = 5.0  # writers hold the lock for milliseconds: longer means one is stuck
+LOCK_QUICK_S = 0.2  # for the status line, which would rather skip a write than make Claude Code wait
+
+
+@contextmanager
+def state_lock(quick: bool = False) -> Iterator[bool]:
+    """One writer at a time in the state folder. Never nest it, nor hold it over anything slow.
+
+    Yields False when another writer still has it after LOCK_QUICK_S (quick: skip the write) or
+    LOCK_WAIT_S (go ahead anyway: a stuck process must not stop every cas command).
+    """
+    state_dir().mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(state_dir() / ".lock"), os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + (LOCK_QUICK_S if quick else LOCK_WAIT_S)
+        got = False
+        while not got:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.005)
+        yield got
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def change_json(path: Path, change: Callable[[Dict[str, Any]], Any], quick: bool = False) -> bool:
+    """Read a state file, let `change` edit it in place, and write it back, with no other writer in
+    between. Nothing is written when `change` returns False, or when quick and another writer is
+    busy. True if written. A damaged file is kept as <name>.broken, not overwritten.
+    """
+    with state_lock(quick) as got:
+        if quick and not got:
+            return False
+        try:
+            data = read_json_strict(path)
+            damaged = data is not None and not isinstance(data, dict)
+        except Unreadable:
+            damaged = True
+        if damaged:
+            os.replace(path, path.with_name(path.name + ".broken"))
+            data = None
+        data = {} if data is None else data
+        if change(data) is False:
+            return False
+        write_json_atomic(path, data, 0o600)
+        return True
 
 
 def copy_atomic(src: Path, dst: Path) -> None:

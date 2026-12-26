@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from .config import Config, Unreadable, read_json, state_dir, write_json_atomic
+from .config import Config, Unreadable, change_json, read_json, state_dir, write_json_atomic
 
 
 def _local_path() -> Path:
@@ -58,22 +58,19 @@ def publish() -> None:
         pass  # the folder may be offline; the next sync publishes again
 
 
-def _save_local(data: Dict[str, Any]) -> None:
-    write_json_atomic(_local_path(), data, 0o600)
-    publish()
+def _change_local(change: Callable[[Dict[str, Any]], Any]) -> None:
+    change_json(_local_path(), change)
+    publish()  # after the lock is released: the shared folder can be slow
 
 
 def set_count(account: str, count: int, kind: str = "full", ends_at: Optional[float] = None) -> None:
-    data = _load_local()
-    entry = data.setdefault(account, {})
-    entry["set"] = {"count": max(0, int(count)), "kind": kind, "ends_at": ends_at, "set_at": time.time()}
-    _save_local(data)
+    new = {"count": max(0, int(count)), "kind": kind, "ends_at": ends_at, "set_at": time.time()}
+    _change_local(lambda data: data.setdefault(account, {}).update(set=new))
 
 
 def note_use(account: str, before: float, after: float) -> None:
-    data = _load_local()
-    data.setdefault(account, {}).setdefault("uses", []).append([float(before), float(after)])
-    _save_local(data)
+    use = [float(before), float(after)]
+    _change_local(lambda data: data.setdefault(account, {}).setdefault("uses", []).append(use))
 
 
 def _distinct(intervals: List[List[float]]) -> int:

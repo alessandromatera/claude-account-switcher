@@ -44,6 +44,7 @@ from .config import (
     read_json,
     read_json_strict,
     state_dir,
+    state_lock,
     valid_name,
     write_json_atomic,
     write_text_atomic,
@@ -55,13 +56,14 @@ from .usage import (
     Snapshot,
     Window,
     best_snapshot,
+    change_state,
     effective,
     extra_summary,
     live_due,
     load_state,
     record_snapshot,
     refresh,
-    save_state,
+    update_state,
 )
 
 SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "cas"
@@ -457,9 +459,7 @@ def global_state() -> Dict[str, Any]:
 
 
 def set_global(**kv: Any) -> None:
-    st = global_state()
-    st.update(kv)
-    save_state("_global", st)
+    update_state("_global", **kv)
 
 
 # --------------------------------------------------------------------------- what's left
@@ -740,9 +740,7 @@ def prime_others(cfg: Config, target: Profile, style: Style, now: Optional[float
         except OSError as ex:
             print(style.dim(f"· could not open {q.name}'s window: {ex}"))
             continue
-        st = load_state(q.name)
-        st["prime_spawned_at"] = now
-        save_state(q.name, st)
+        update_state(q.name, prime_spawned_at=now)
         started.append(q.name)
     if started:
         print(style.dim(f"· opening the 5-hour window of {', '.join(started)} in the background "
@@ -759,13 +757,23 @@ def refresh_in_background(cfg: Config, skip: Sequence[str] = (), now: Optional[f
     """
     now = time.time() if now is None else now
     gap = float(cfg.settings.get("live_max_age_s", 300))
-    spawned = load_state("_refresh")
-    due = [q.name for q in cfg.profile_list() if q.enabled and q.logged_in() and q.name not in skip
-           and live_due(best_snapshot(q), cfg.settings, now) and now - float(spawned.get(q.name) or 0) >= gap]
+
+    def waited(spawned: Dict[str, Any], names: Sequence[str]) -> List[str]:
+        return [n for n in names if now - float(spawned.get(n) or 0) >= gap]
+
+    due = waited(load_state("_refresh"), [q.name for q in cfg.profile_list()
+                                          if q.enabled and q.logged_in() and q.name not in skip
+                                          and live_due(best_snapshot(q), cfg.settings, now)])
     if not due:
         return []
-    spawned.update({n: now for n in due})
-    save_state("_refresh", spawned)
+
+    def claim(spawned: Dict[str, Any]) -> bool:
+        due[:] = waited(spawned, due)  # another session's status line may have just started it
+        spawned.update({n: now for n in due})
+        return bool(due)
+
+    if not change_state("_refresh", claim, quick=True):
+        return []  # nothing left to do, or another writer is busy: the next status line tries again
     log = cas_home() / "logs" / "refresh.log"
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -1607,10 +1615,11 @@ def rename_profile(cfg: Config, old: str, new: str) -> int:
         moved.append("schedule")
     cfg.rename(old, new)
     cfg.save()
-    for src, dst in ((state_dir() / f"{old}.json", state_dir() / f"{new}.json"),
-                     (cas_home() / "sync-base" / old, cas_home() / "sync-base" / new)):
-        if src.exists() and not dst.exists():
-            src.rename(dst)
+    with state_lock():
+        for src, dst in ((state_dir() / f"{old}.json", state_dir() / f"{new}.json"),
+                         (cas_home() / "sync-base" / old, cas_home() / "sync-base" / new)):
+            if src.exists() and not dst.exists():
+                src.rename(dst)
     if global_state().get("last_profile") == old:
         set_global(last_profile=new)
     where = "~/.claude" if p.is_hub else str(p.config_dir)

@@ -22,10 +22,10 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__, renew
-from .config import Profile, read_json, state_dir, write_json_atomic
+from .config import Profile, change_json, read_json, state_dir
 
 FIVE_HOURS = 5 * 3600
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -169,15 +169,13 @@ def load_state(name: str) -> Dict[str, Any]:
     return st if isinstance(st, dict) else {}
 
 
-def save_state(name: str, st: Dict[str, Any]) -> None:
-    write_json_atomic(state_path(name), st, 0o600)
+def change_state(name: str, change: Callable[[Dict[str, Any]], Any], quick: bool = False) -> bool:
+    """The only way to write a state file: see config.change_json."""
+    return change_json(state_path(name), change, quick)
 
 
-def update_state(name: str, **kv: Any) -> Dict[str, Any]:
-    st = load_state(name)
-    st.update(kv)
-    save_state(name, st)
-    return st
+def update_state(name: str, **kv: Any) -> None:
+    change_state(name, lambda st: st.update(kv))
 
 
 RESET_DEBOUNCE_S = 600  # one reset can show up as several drops while readings settle
@@ -210,9 +208,20 @@ def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
     return False
 
 
-def record_snapshot(name: str, snap: Snapshot) -> bool:
+def record_snapshot(name: str, snap: Snapshot, quick: bool = False) -> bool:
     """Keep `snap` as this account's latest reading, unless it is older or stale. True if kept."""
-    st = load_state(name)
+    uses: List[Tuple[str, float, float]] = []
+    kept = change_state(name, lambda st: _apply_snapshot(st, snap, uses), quick)
+    if kept and uses:
+        from . import resetlog  # it takes the state lock too, so only once ours is released
+
+        resetlog.note_use(*uses[0])
+    return kept
+
+
+def _apply_snapshot(st: Dict[str, Any], snap: Snapshot, uses: List[Tuple[str, float, float]]) -> bool:
+    """Put `snap` in `st`; False to leave it as it is. A reset it shows was used is added to `uses`
+    as (account, before, after): it happened between these two readings."""
     old = Snapshot.from_dict(st["usage"]) if isinstance(st.get("usage"), dict) else None
     if old is not None and old.fetched_at > snap.fetched_at:
         return False
@@ -246,11 +255,9 @@ def record_snapshot(name: str, snap: Snapshot) -> bool:
         if o5 is not None and (n5 is None or abs(n5 - o5) >= 120):  # only when it tells old and new apart
             st["reset_windows"] = (cleared + [o5])[-5:]
     st["usage"] = snap.to_dict()
-    save_state(name, st)
-    if count_it and (snap.account_uuid or old.account_uuid):
-        from . import resetlog  # the reset happened between these two readings
-
-        resetlog.note_use(snap.account_uuid or old.account_uuid, old.fetched_at, snap.fetched_at)
+    account = snap.account_uuid or (old.account_uuid if old is not None else None)
+    if count_it and account:
+        uses.append((account, old.fetched_at, snap.fetched_at))
     return True
 
 

@@ -50,10 +50,10 @@ from . import keychain, picker, resets
 from .config import Config, Profile
 from .usage import (
     best_snapshot,
+    change_state,
     effective,
     load_state,
     record_snapshot,
-    save_state,
     snapshot_from_api,
 )
 
@@ -148,8 +148,8 @@ def refresh_usage(cfg: Config) -> None:
 
 
 def _record(p: Profile, data: Dict[str, Any], now: float) -> None:
+    """Note this session and its usage. Every write is `quick`: skipped rather than waited for."""
     st = load_state(p.name)
-    changed = False
     rl = data.get("rate_limits")
     if isinstance(rl, dict):
         snap = snapshot_from_api(rl, "statusline", now, p.account_uuid)
@@ -158,23 +158,22 @@ def _record(p: Profile, data: Dict[str, Any], now: float) -> None:
             same = (old.get("five_hour") == snap.to_dict()["five_hour"]
                     and old.get("seven_day") == snap.to_dict()["seven_day"])
             if not same or now - float(old.get("fetched_at", 0)) > WRITE_EVERY_S:
-                record_snapshot(p.name, snap)
-                st = load_state(p.name)
+                record_snapshot(p.name, snap, quick=True)
     sid = data.get("session_id")
     if isinstance(sid, str) and sid:
         ws = data.get("workspace") or {}
         cwd = ws.get("current_dir") or ws.get("project_dir") or data.get("cwd") or os.getcwd()
         last = st.get("last_session") or {}
         if last.get("id") != sid or last.get("cwd") != cwd or now - float(last.get("ts", 0)) > WRITE_EVERY_S:
-            st["last_session"] = {"id": sid, "cwd": cwd, "ts": now,
-                                  "transcript_path": data.get("transcript_path")}
-            # which account each recent conversation ran on (handoff needs the source account)
-            recent = st.get("recent_sessions") if isinstance(st.get("recent_sessions"), dict) else {}
-            recent[sid] = now
-            st["recent_sessions"] = dict(sorted(recent.items(), key=lambda kv: kv[1])[-100:])
-            changed = True
-    if changed:
-        save_state(p.name, st)
+            def note(st: Dict[str, Any]) -> None:
+                st["last_session"] = {"id": sid, "cwd": cwd, "ts": now,
+                                      "transcript_path": data.get("transcript_path")}
+                # which account each recent conversation ran on (handoff needs the source account)
+                recent = st.get("recent_sessions") if isinstance(st.get("recent_sessions"), dict) else {}
+                recent[sid] = now
+                st["recent_sessions"] = dict(sorted(recent.items(), key=lambda kv: kv[1])[-100:])
+
+            change_state(p.name, note, quick=True)
 
 
 def login_stranded(p: Profile, now: float) -> bool:
@@ -185,9 +184,7 @@ def login_stranded(p: Profile, now: float) -> bool:
         return bool(last.get("stranded"))
     login = keychain.check(p)
     stranded = bool(login and login.stranded)
-    st = load_state(p.name)
-    st["keychain_check"] = {"at": now, "stranded": stranded}
-    save_state(p.name, st)
+    change_state(p.name, lambda st: st.update(keychain_check={"at": now, "stranded": stranded}), quick=True)
     return stranded
 
 

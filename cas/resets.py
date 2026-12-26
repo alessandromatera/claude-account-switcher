@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from . import resetlog
 from .config import Profile, read_json
-from .usage import load_state, parse_time, save_state
+from .usage import load_state, parse_time, update_state
 
 KIND_NAMES = {"session": "5-hour reset", "weekly": "weekly reset", "full": "full reset"}
 # Argument Claude Code's /limit-reset accepts to preselect a kind.
@@ -257,9 +257,7 @@ def set_manual(profile: Profile, left: int, kind: str = "full", ends_at: Optiona
 
 
 def record(name: str, status: ResetStatus) -> None:
-    st = load_state(name)
-    st["resets"] = status.to_dict()
-    save_state(name, st)
+    update_state(name, resets=status.to_dict())
 
 
 def best_status(profile: Profile, now: Optional[float] = None) -> Optional[ResetStatus]:

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .config import Config, Profile, read_json, write_json_atomic
-from .usage import load_state, save_state
+from .usage import load_state, update_state
 
 
 def _shared_dir(cfg: Config) -> Optional[Path]:
@@ -36,9 +36,7 @@ def _usable(p: Optional[Profile]) -> bool:
 
 def set_current(cfg: Config, p: Profile, now: Optional[float] = None) -> None:
     now = time.time() if now is None else now
-    st = load_state("_global")
-    st.update(last_profile=p.name, last_profile_at=now)
-    save_state("_global", st)
+    update_state("_global", last_profile=p.name, last_profile_at=now)
     d, acct = _shared_dir(cfg), p.account_uuid
     if d is None or not acct:
         return
