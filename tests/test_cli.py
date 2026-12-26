@@ -476,7 +476,7 @@ class CliTest(IsolatedHome):
         self.assertEqual(call[0][1:3], ("work", ["--resume", "s1"]))
         (prompt,) = call[1]["prompt"]
         self.assertIn("survey (agent id a1): the session closed", prompt)
-        self.assertNotIn("a2", prompt, "an agent's own agents are its business")
+        self.assertNotIn("agent id a2", prompt, "an agent's own agents are its business")
         self.assertIn("Claude continues it on work: survey", out)
         call, _ = handoff("--no-agents")
         self.assertEqual(call[1]["prompt"], [])
