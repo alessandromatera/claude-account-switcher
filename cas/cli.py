@@ -167,6 +167,10 @@ def die(msg: str, code: int = 1) -> int:
     return code
 
 
+def damaged_file(e: Unreadable) -> str:
+    return f"can't read {e}. Nothing was written to it: repair it, or restore it from a backup"
+
+
 def confirm(question: str, default: bool = False) -> bool:
     if not sys.stdin.isatty():
         return default
@@ -1024,13 +1028,18 @@ def cmd_claude(argv: List[str]) -> int:
     way, then claude replaces this process. An account chosen already (CLAUDE_CONFIG_DIR or
     CAS_PROFILE set, e.g. by `cas env` or inside a session) is kept.
     """
-    cfg = Config.load()
+    damaged = None
+    try:
+        cfg = Config.load()
+    except Unreadable as e:
+        damaged, cfg = e, Config({})
+        print(f"cas: {damaged_file(e)}\ncas: starting Claude Code without choosing an account", file=sys.stderr)
     claude = find_claude(cfg)
     args = list(argv)
     env = dict(os.environ)
     sub = args[0] if args and args[0] in CLAUDE_SUBCOMMANDS else None
     chosen = env.get("CLAUDE_CONFIG_DIR") or env.get("CAS_PROFILE") or in_claude_code()
-    if not chosen and sub not in HUB_SUBCOMMANDS:
+    if not damaged and not chosen and sub not in HUB_SUBCOMMANDS:
         talk = sub is None and sys.stdin.isatty() and sys.stderr.isatty() \
             and not (has_flag(args, "-p") or has_flag(args, "--print"))
         style = Style(talk and not os.environ.get("NO_COLOR"))
@@ -1615,7 +1624,12 @@ def cmd_rename(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
-    cfg = Config.load()
+    try:
+        cfg = Config.load()
+    except Unreadable:
+        if args.hook:
+            return 0  # a hook must never get in the way of Claude Code; every other command says it
+        raise
     if args.hook:
         return hook_sync(cfg, args.quick)
     targets = cfg.profile_list() if not args.profile else [cfg.get(args.profile)]
@@ -2450,6 +2464,8 @@ def cmd_statusline(_args: argparse.Namespace) -> int:
         raw = ""
     try:
         print(statusline.main(raw))
+    except Unreadable as e:
+        print(f"cas: can't read {str(e).splitlines()[0]}")
     except Exception as e:  # a broken status line must never break Claude Code
         print(f"cas: {e.__class__.__name__}")
     return 0
@@ -2613,6 +2629,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        return _main(argv)
+    except (UnknownProfile, Unreadable) as e:
+        return die(damaged_file(e) if isinstance(e, Unreadable) else str(e))
+
+
+def _main(argv: List[str]) -> int:
     if argv and argv[0] == "run":
         return cmd_run(argv[1:])
     if argv and argv[0] == "claude":
@@ -2626,7 +2649,5 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
     try:
         return int(args.fn(args) or 0)
-    except UnknownProfile as e:
-        return die(str(e))
     except KeyboardInterrupt:
         return 130

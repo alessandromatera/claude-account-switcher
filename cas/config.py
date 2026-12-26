@@ -337,8 +337,17 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        data = read_json(config_path(), None)
-        return cls(data if isinstance(data, dict) else {})
+        """The saved config, or the defaults when there is none. Unreadable if the file is damaged:
+        reading that as empty would drop every account at the next save."""
+        path = config_path()
+        data = read_json_strict(path)
+        if data is None and not path.exists():
+            return cls({})
+        profiles = data.get("profiles", {}) if isinstance(data, dict) else None
+        if not isinstance(profiles, dict) or not all(isinstance(p, dict) for p in profiles.values()) \
+                or not isinstance(data.get("settings") or {}, dict):
+            raise Unreadable(f"{path}: not a cas config")
+        return cls(data)
 
     def exists(self) -> bool:
         return config_path().exists()

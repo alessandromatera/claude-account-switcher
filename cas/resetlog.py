@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .config import Config, read_json, state_dir, write_json_atomic
+from .config import Config, Unreadable, read_json, state_dir, write_json_atomic
 
 
 def _local_path() -> Path:
@@ -36,7 +36,10 @@ def _load_local() -> Dict[str, Any]:
 def _shared_dir() -> Optional[Path]:
     from . import shared  # local import: shared doesn't depend on this module
 
-    store = shared.store_path(Config.load().settings)
+    try:
+        store = shared.store_path(Config.load().settings)
+    except Unreadable:
+        return None  # the local record is what counts; the next sync publishes it
     return store / "resets" if store else None
 
 
