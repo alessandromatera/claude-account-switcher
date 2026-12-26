@@ -145,3 +145,25 @@ class ClaudeCacheAgeTest(Base):
         self.write_json(self.hub_json, data)
         s = usage.best_snapshot(hub)
         self.assertEqual((s.source, s.five_hour.pct), ("live", 80))
+
+
+class RunSubcommandTest(Base):
+    def test_claude_subcommands_run_once_and_unchanged(self):
+        """`cas run work mcp list` got --model in front, and could end in the limit menu."""
+        self.add_profile()
+        self.assertEqual(run("set", "work", "--model", "opus")[0], 0)
+        now = time.time()
+        usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(100, now + 3600),
+                                                     usage.Window(10, now + 86400), "acct-work"))
+        with mock.patch.object(cli, "find_claude", return_value="/bin/echo"), \
+                mock.patch.object(cli, "run_claude", return_value=3) as claude, \
+                mock.patch.object(cli, "prime_others", return_value=[]) as prime, \
+                mock.patch.object(cli, "refresh_in_background", return_value=[]), \
+                mock.patch.object(cli, "set_current") as current, \
+                mock.patch.object(cli, "decide", side_effect=AssertionError("no menu")):
+            rc, _, _ = run("run", "work", "mcp", "list")
+        self.assertEqual(rc, 3)
+        self.assertEqual(claude.call_args[0][1], ["mcp", "list"])
+        self.assertEqual(claude.call_args[0][2].name, "work")
+        prime.assert_not_called()
+        current.assert_not_called()

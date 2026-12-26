@@ -857,6 +857,9 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
     pending: List[str] = list(prompt)  # one-shot trailing prompt, e.g. "/limit-reset"
     limited: List[str] = []  # accounts that hit their limit during this run: never hand back to them
     reset_offered: List[str] = []  # offer a limit reset at most once per account per run
+    sub = bool(claude_args) and claude_args[0] in CLAUDE_SUBCOMMANDS  # `mcp list`: a command, not a session
+    if sub and target == "auto":
+        target = active_profile(cfg).name
     while True:
         p, extra = resolve_target(cfg, target, style)
         if p is None:
@@ -865,20 +868,21 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
             print(style.dim(f"· {a}"))
         ensure_login(p, style, interactive=True)
         args = list(claude_args)
-        if p.model and not has_flag(args, "--model"):
+        if p.model and not sub and not has_flag(args, "--model"):
             args = ["--model", p.model] + args
         args += extra + pending
         pending = []
         # Name the conversation ourselves, so the handoff resumes exactly this one even when
         # other Claude Code sessions are open in the same directory.
         own, picks = session_from_args(args)
-        if not picks and not (args and args[0] in CLAUDE_SUBCOMMANDS):
+        if not picks and not sub:
             own = str(uuid.uuid4())
             args = ["--session-id", own] + args
         started = time.time()
-        set_current(cfg, p, started)
-        primed = prime_others(cfg, p, style, started)
-        refresh_in_background(cfg, skip=primed, now=started)
+        if not sub:
+            set_current(cfg, p, started)
+            primed = prime_others(cfg, p, style, started)
+            refresh_in_background(cfg, skip=primed, now=started)
         print(style.dim(f"→ Claude Code on {p.name} ({p.display()})"))
         rc = run_claude(claude, args, p)
         try:
@@ -886,7 +890,7 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
                 print(style.dim(f"· {a}"))
         except OSError as e:
             print(style.dim(f"· sync failed: {e}"))
-        if mode == "off":
+        if mode == "off" or sub:
             return rc
         session = own if own and transcript_path(own) else latest_session(cfg, cwds, since=started - 5)
         snap, _ = refresh(p, cfg.settings)
