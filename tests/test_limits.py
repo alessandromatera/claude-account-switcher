@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, limits, picker, resets, sessions, transcripts, ui, usage
+from cas import cli, limits, picker, resets, runner, sessions, transcripts, ui, usage
 from cas.config import DEFAULT_SETTINGS, Config, Profile
 from cas.usage import Effective
 from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
@@ -85,7 +85,7 @@ class LimitBase(IsolatedHome):
                 mock.patch("sys.stdin.isatty", return_value=bool(answers)), \
                 mock.patch("builtins.input", side_effect=lambda *_: answers.pop(0)), \
                 redirect_stdout(io.StringIO()) as out:
-            cli.run_loop(cfg, target, list(args), mode, ui.Style(False))
+            runner.run_loop(cfg, target, list(args), mode, ui.Style(False))
         return starts, out.getvalue()
 
 
@@ -187,7 +187,7 @@ class UseResetTest(LimitBase):
     def resolve(self):
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
                 redirect_stdout(io.StringIO()):
-            p, args = cli.resolve_target(self.cfg, "auto", ui.Style(False))
+            p, args = runner.resolve_target(self.cfg, "auto", ui.Style(False))
         return p and p.name, args
 
     def handoff(self, *claude_args, yes=False):
@@ -197,7 +197,7 @@ class UseResetTest(LimitBase):
                 patch_cas("open_elsewhere", return_value=False), \
                 patch_cas("session_profile", return_value=self.cfg.hub()), \
                 patch_cas("run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.cmd_handoff(ns), 0)
+            self.assertEqual(runner.cmd_handoff(ns), 0)
         if not rl.called:
             return None
         a = rl.call_args

@@ -11,8 +11,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import (__version__, background, claudecode, cli, config, current, launchd, limits, planner, resets, sessions,
-                 shared, shellhook, statusline, transcripts, ui, usage)
+from cas import (__version__, background, claudecode, cli, config, current, launchd, limits, planner, resets, runner,
+                 sessions, shared, shellhook, statusline, transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -275,7 +275,7 @@ class CliTest(IsolatedHome):
         self.assertEqual(sessions.session_profile(cfg, "s-work").name, "work", "older sessions are remembered too")
         args = cli.build_parser().parse_args(["handoff", "--session", "s-hub"])
         with patch_cas("run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()) as out:
-            cli.cmd_handoff(args)
+            runner.cmd_handoff(args)
         self.assertEqual(rl.call_args[0][1], "work")
         self.assertIn("handoff default → work", out.getvalue())
         # no other account has room, but the source does: offer to stay, no false "limit reached"
@@ -283,7 +283,7 @@ class CliTest(IsolatedHome):
         with patch_cas("run_loop", return_value=0) as rl, patch_cas("confirm",
                                                                                           return_value=True), \
                 redirect_stdout(io.StringIO()) as out:
-            cli.cmd_handoff(args)
+            runner.cmd_handoff(args)
         self.assertEqual(rl.call_args[0][1], "work")
         self.assertIn("No other account has room", out.getvalue())
         self.assertNotIn("reached its", out.getvalue())
@@ -291,9 +291,9 @@ class CliTest(IsolatedHome):
     def test_split_run_args(self):
         self.add_profile()
         cfg = Config.load()
-        self.assertEqual(cli.split_run_args(["-y", "work", "-c"], cfg), ({"mode": "auto"}, "work", ["-c"]))
-        self.assertEqual(cli.split_run_args(["fix the bug"], cfg)[1:], ("auto", ["fix the bug"]))
-        self.assertEqual(cli.split_run_args(["--", "work"], cfg)[1:], ("auto", ["work"]))
+        self.assertEqual(runner.split_run_args(["-y", "work", "-c"], cfg), ({"mode": "auto"}, "work", ["-c"]))
+        self.assertEqual(runner.split_run_args(["fix the bug"], cfg)[1:], ("auto", ["fix the bug"]))
+        self.assertEqual(runner.split_run_args(["--", "work"], cfg)[1:], ("auto", ["work"]))
 
     def enable_limit_reset_command(self):
         data = self.read_json(self.hub_json)
@@ -425,7 +425,7 @@ class CliTest(IsolatedHome):
                     mock.patch("sys.stdin.isatty", return_value=bool(answers)), \
                     mock.patch("builtins.input", side_effect=lambda *_: answers.pop(0)), \
                     redirect_stdout(io.StringIO()) as out:
-                rc = cli.run_loop(cfg, "default", ["--model", "opus", "hello"], mode, ui.Style(False))
+                rc = runner.run_loop(cfg, "default", ["--model", "opus", "hello"], mode, ui.Style(False))
         finally:
             os.chdir(cwd)
             for k in ("FAKE_LOG", "FAKE_PROJECTS", "FAKE_AGENT"):
@@ -487,7 +487,7 @@ class CliTest(IsolatedHome):
         def handoff(*extra):
             args = cli.build_parser().parse_args(["handoff", "--session", "s1", *extra])
             with patch_cas("run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()) as out:
-                cli.cmd_handoff(args)
+                runner.cmd_handoff(args)
             return rl.call_args, out.getvalue()
 
         call, out = handoff()
@@ -504,7 +504,7 @@ class CliTest(IsolatedHome):
         args = cli.build_parser().parse_args(["handoff", "--session", "s1"])
         with patch_cas("confirm", return_value=False) as ask, patch_cas("run_loop") as rl, \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.cmd_handoff(args), 1)
+            self.assertEqual(runner.cmd_handoff(args), 1)
         self.assertIn("still open", ask.call_args[0][0])
         rl.assert_not_called()
 
@@ -850,7 +850,7 @@ class CliTest(IsolatedHome):
             with mock.patch.object(shared, "host", return_value="desktop"), mock.patch.dict(os.environ):
                 os.chdir(proj)
                 with redirect_stdout(io.StringIO()) as hint:
-                    cli.waiting_hint(Config.load(), ui.Style(False))
+                    runner.waiting_hint(Config.load(), ui.Style(False))
                 self.assertIn("laptop sent a conversation for this folder", hint.getvalue())
                 self.assertIn("1 conversation sent from your other machines waits here: cas receive --list",
                               run_cli("status", "--no-live")[1])
