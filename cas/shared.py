@@ -230,6 +230,9 @@ def sync_file(local: Path, store: Path, base: Path, area: str, actions: List[str
     """One text file, same rules as sync_tree; edits on both sides are merged line by line."""
     if local.is_symlink() and not local.exists():
         return  # its target is away, which says nothing about the file
+    if store.with_name(f".{store.name}.icloud").exists():
+        actions.append(f"{area}: the shared file isn't downloaded yet (iCloud); skipped this time")
+        return
     a, b, o = Path(os.path.realpath(local)), store, base  # through a link (dotfiles), never replacing it
     try:
         ha, hb, ho = _sha(a), _sha(b), _sha(o)

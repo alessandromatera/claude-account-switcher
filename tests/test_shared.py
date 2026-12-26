@@ -252,6 +252,16 @@ class TwoMachines(unittest.TestCase):
         self.assertTrue(any("iCloud" in x for x in acts), acts)
         self.assertTrue((a / "m0.md").exists())
 
+    def test_an_evicted_shared_claude_md_is_not_a_deletion(self):
+        h = self.homes["laptop"] / ".claude"
+        (h / "CLAUDE.md").write_text("# me\n")
+        self.sync("laptop")
+        shared_md = self.store / "user" / "CLAUDE.md"
+        shared_md.rename(shared_md.with_name(".CLAUDE.md.icloud"))
+        acts = self.sync("laptop")
+        self.assertTrue(any("iCloud" in x for x in acts), acts)
+        self.assertEqual((h / "CLAUDE.md").read_text(), "# me\n")
+
     def test_projects_root_defaults_to_home(self):
         self.assertEqual(Config({}).settings["projects_root"], "~")
 
