@@ -26,7 +26,7 @@ def read_entries(path: Path, tail: Optional[int] = None) -> List[Dict[str, Any]]
         end = fh.seek(0, 2)
         start = 0 if tail is None else max(0, end - tail)
         fh.seek(start)
-        lines = fh.read().decode("utf-8", "replace").splitlines()
+        lines = fh.read().decode("utf-8", "replace").split("\n")  # splitlines() also splits at U+2028
     if start:
         lines = lines[1:]  # starts mid-line
     out = []
