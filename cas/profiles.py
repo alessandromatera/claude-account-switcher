@@ -238,6 +238,24 @@ def sync_files(profile: Profile) -> List[str]:
     return out
 
 
+def sync_all(profiles: List[Profile]) -> List[str]:
+    """Sync the files of these accounts through the hub. The first pass collects what each of them
+    changed; the second gives it to those whose turn came before."""
+    actions: List[str] = []
+    for _ in range(2):
+        done = len(actions)
+        for p in profiles:
+            if p.is_hub or not p.dir.exists():
+                continue
+            try:
+                actions += sync_files(p)
+            except OSError as e:
+                actions.append(f"could not sync {p.name}: {e}")
+        if len(actions) == done:
+            break
+    return actions
+
+
 # --------------------------------------------------------------------------- .claude.json
 
 def sync_mcp(profile: Profile) -> Optional[str]:
@@ -302,14 +320,7 @@ def create_dir(profile: Profile) -> List[str]:
 
 def prepare(target: Profile, all_profiles: List[Profile], sync_mcp_servers: bool = True) -> List[str]:
     """Before launching Claude on `target`: fix links, sync files for everyone, push MCP servers."""
-    actions: List[str] = []
-    for p in all_profiles:
-        if p.is_hub or not p.dir.exists():
-            continue
-        try:
-            actions += sync_files(p)
-        except OSError as e:
-            actions.append(f"could not sync {p.name}: {e}")
+    actions = sync_all(all_profiles)
     if not target.is_hub:
         actions += ensure_links(target)
         if sync_mcp_servers:

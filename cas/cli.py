@@ -905,7 +905,7 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
         print(style.dim(f"→ Claude Code on {p.name} ({p.display()})"))
         rc = run_claude(claude, args, p)
         try:
-            for a in prof.sync_files(p):
+            for a in prof.sync_all(cfg.profile_list()):
                 print(style.dim(f"· {a}"))
         except OSError as e:
             print(style.dim(f"· sync failed: {e}"))
@@ -1684,17 +1684,20 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if args.hook:
         return hook_sync(cfg, args.quick)
     targets = cfg.profile_list() if not args.profile else [cfg.get(args.profile)]
-    n = 0
+    acts = prof.sync_all(targets)
+    for a in acts:
+        print(a)
+    n = len(acts)
     for p in targets:
         if p.is_hub or not p.dir.exists():
             continue
-        acts = prof.ensure_links(p) + prof.sync_files(p)
+        for a in prof.ensure_links(p):
+            print(f"{p.name}: {a}")
+            n += 1
         m = prof.sync_mcp(p) if cfg.settings.get("sync_mcp", True) else None
         if m:
-            acts.append(m)
-        for a in acts:
-            print(f"{p.name}: {a}")
-        n += len(acts)
+            print(m)
+            n += 1
     for p in targets:
         if p.dir.exists():
             for a in keychain.settle(p)[1]:
@@ -1706,6 +1709,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
         for a in acts:
             print(f"machines: {a}")
         n += len(acts)
+        for a in prof.sync_all(targets) if acts else ():  # what came from the other machine
+            print(a)
     if not n:
         print("everything in sync")
     return 0

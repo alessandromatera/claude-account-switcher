@@ -139,6 +139,15 @@ class ProfilesTest(IsolatedHome):
         prof.sync_files(b)
         self.assertEqual(self.read_json(self.hub / "settings.json"), {"model": "sonnet", "n": 1})
 
+    def test_an_edit_in_any_account_reaches_all_of_them_in_one_sync(self):
+        self.edit(self.hub, {"model": "opus"}, 900)
+        a, b, c = self.make("a"), self.make("b"), self.make("c")
+        everyone = [Config.load().hub(), a, b, c]
+        self.edit(c, {"model": "sonnet"}, 100)
+        prof.prepare(a, everyone)
+        self.assertEqual([self.read_json(p.dir / "settings.json")["model"] for p in everyone], ["sonnet"] * 4)
+        self.assertEqual(prof.prepare(a, everyone), [])
+
     def test_real_dir_in_profile_is_merged_into_hub(self):
         p = self.make()
         (p.dir / "agents").unlink()

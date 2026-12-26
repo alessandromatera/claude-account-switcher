@@ -384,6 +384,31 @@ class TwoMachines(unittest.TestCase):
         self.sync("laptop")
         self.assertEqual((a / "SKILL.md").read_text(), "now a copy")
 
+    def test_cas_sync_moves_an_edit_between_an_account_and_the_other_machine_at_once(self):
+        from cas import profiles as prof
+
+        md = {}
+        for name, h in self.homes.items():
+            with self.on(name):
+                cfg = cli.Config({"settings": self.settings})
+                p = cli.Profile(name="work", config_dir=h / ".claude-accounts" / "profiles" / "work")
+                prof.create_dir(p)
+                cfg.put(p)
+                cfg.save()
+                md[name] = p.dir / "CLAUDE.md"
+
+        def cas_sync(name):
+            with self.on(name), mock.patch.object(cli.keychain, "settle", return_value=(None, [])), \
+                    redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(cli.main(["sync"]), 0)
+            return out.getvalue()
+
+        md["laptop"].write_text("# edited in work on the laptop\n")
+        cas_sync("laptop")
+        cas_sync("desktop")
+        self.assertEqual(md["desktop"].read_text(), "# edited in work on the laptop\n")
+        self.assertIn("everything in sync", cas_sync("desktop"))
+
     def test_quick_hook_sync_only_touches_that_project(self):
         a = self.mem("laptop")
         other = self.mem("laptop", "Projects/Y")
