@@ -223,3 +223,11 @@ class UseResetTest(LimitBase):
         self.assertEqual(self.resolve(), ("default", ["/limit-reset full"]))
         self.assertEqual(self.handoff(), ("default", ["--resume", "s1", "/limit-reset full"], "ask"))
         self.web.assert_not_called()
+
+    def test_handoff_keeps_the_claude_flags_and_yes_after_a_reset(self):
+        self.assertEqual(self.handoff("--model", "opus", "go on", yes=True),
+                         ("default", ["--resume", "s1", "--model", "opus", "go on"], "auto"))
+        self.claude_has_limit_reset()
+        self.assertEqual(self.handoff("--model", "opus", "go on"),
+                         ("default", ["--resume", "s1", "--model", "opus", "/limit-reset full"], "ask"),
+                         "claude opens on one message: /limit-reset")

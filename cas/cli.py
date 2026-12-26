@@ -1121,6 +1121,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     cut = [] if args.no_agents else agents_to_continue(cfg, session)
     src = session_profile(cfg, session)
     target = args.profile
+    claude_args = list(args.claude_args or [])
+    opening: Optional[List[str]] = None  # what Claude Code opens with after a reset
     if not target:
         rows = gather(cfg)
         c = picker.best([(r.profile, r.eff) for r in rows], cfg.settings, exclude={src.name} if src else ())
@@ -1141,13 +1143,15 @@ def cmd_handoff(args: argparse.Namespace) -> int:
                 opening = use_reset(cfg, a, style, cut)
                 if opening is None:
                     return 0
-                return run_loop(cfg, a.profile.name, ["--resume", session], "ask", style, prompt=opening)
-            if a.kind not in ("switch", "start") or not a.profile:
+                if opening[:1] and opening[0].startswith("/limit-reset"):
+                    claude_args = carry_flags(claude_args)  # it takes the place of a message
+            elif a.kind not in ("switch", "start") or not a.profile:
                 return 0
             target = a.profile.name
     mode = "auto" if args.yes else cfg.settings.get("handoff", "ask")
-    return run_loop(cfg, target, ["--resume", session] + list(args.claude_args or []), mode, style,
-                    prompt=agents_prompt(cut, target, style))
+    if opening is None:
+        opening = agents_prompt(cut, target, style)
+    return run_loop(cfg, target, ["--resume", session] + claude_args, mode, style, prompt=opening)
 
 
 # --------------------------------------------------------------------------- moving to another machine
