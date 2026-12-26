@@ -9,7 +9,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Optional
 
 from . import keychain, shared, transfer
 from . import profiles as prof
@@ -110,7 +110,7 @@ def _is_share_hook(entry: Any) -> bool:
         for h in entry.get("hooks") or [])
 
 
-def set_share_hooks(enable: bool) -> str:
+def set_share_hooks(enable: bool, script: Optional[Path] = None) -> str:
     path = hub_dir() / "settings.json"
     try:
         data = read_json_strict(path) or {}
@@ -123,7 +123,7 @@ def set_share_hooks(enable: bool) -> str:
     for event, quick in SHARE_HOOKS:
         entries = [e for e in (hooks.get(event) or []) if not _is_share_hook(e)]
         if enable:
-            cmd = f"{cas_command()} sync --hook" + (" --quick" if quick else "")
+            cmd = f"{cas_command(script)} sync --hook" + (" --quick" if quick else "")
             entries.append({"hooks": [{"type": "command", "command": cmd, "timeout": 60}]})
         if entries:
             hooks[event] = entries

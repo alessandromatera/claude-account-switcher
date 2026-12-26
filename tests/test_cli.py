@@ -12,7 +12,8 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from cas import (__version__, background, claudecode, cli, config, current, install, launchd, limits, planner, resets,
-                 runner, schedule, sessions, shared, shellhook, statusline, transcripts, ui, usage)
+                 runner, schedule, sessions, shared, shellhook, statusline, syncing, transcripts, ui,
+                 usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -900,11 +901,20 @@ class CliTest(IsolatedHome):
             plistlib.dump(launchd.build_plist("work", [{"Hour": 6, "Minute": 0}], "/py", str(config.SCRIPT), "/bin"), fh)
         dest = install.install_dir()
         script = dest / "bin" / "cas"
+        settings = self.read_json(self.hub / "settings.json")
+        settings["hooks"] = {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}
+        self.write_json(self.hub / "settings.json", settings)
+        syncing.set_share_hooks(True)
         with mock.patch.object(launchd, "supported", return_value=True), \
                 mock.patch.object(launchd, "_launchctl", return_value=mock.Mock(returncode=0)):
             rc, out = run_cli("install")
             self.assertEqual(rc, 0, out)
             script = script.resolve()
+            hooks = self.read_json(self.hub / "settings.json")["hooks"]
+            self.assertEqual(hooks["Stop"][0], {"hooks": [{"type": "command", "command": "mine"}]})
+            for event in ("SessionStart", "Stop"):
+                cmd = hooks[event][-1]["hooks"][0]["command"]
+                self.assertIn(f"{script} sync --hook", cmd, "else every session still runs the source folder")
             self.assertEqual(install.install_differs(src, dest), [])
             self.assertEqual(self.read_json(dest / install.INSTALL_MARK)["source"], str(src))
             self.assertEqual(os.path.realpath(link), str(script))

@@ -24,7 +24,7 @@ cas status
 
 **Run it from an installed copy** (recommended when the source folder is synced or you edit it):
 `cas install` copies the program to `~/.local/share/claude-account-switcher` and points the `cas`
-command, the status line, `/accounts` and scheduled pings at that copy. Edits to the source folder
+command, the status line, `/accounts`, the `cas share` hooks and scheduled pings at that copy. Edits to the source folder
 then change nothing until you run `cas install` again, on each machine; run from the installed copy,
 it installs again from the folder it came from. `cas doctor` says when the source has changed since.
 

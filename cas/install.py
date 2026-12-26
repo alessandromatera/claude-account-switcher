@@ -177,13 +177,16 @@ def point_link(target: Path) -> str:
 
 
 def repoint_setup(cfg: Config, script: Path) -> List[str]:
-    """Point what cas set up (the `cas` link, status line, /accounts, scheduled pings) at `script`.
+    """Point what cas set up (the `cas` link, status line, /accounts, sync hooks, scheduled pings)
+    at `script`.
     Pieces you chose not to have (cas init --no-statusline, ...) stay out."""
     steps = [point_link(script)]
     if is_our_statusline(statusline_command()):
         steps.append(install_statusline(cfg, script))
     if accounts_command_installed():
         steps.append(install_command(script))
+    if share_hooks_installed():
+        steps.append(set_share_hooks(True, script))
     if launchd.supported():
         try:
             moved = launchd.repoint(str(script))
