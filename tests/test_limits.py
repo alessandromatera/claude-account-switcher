@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, picker, usage
+from cas import cli, picker, resets, usage
 from cas.config import DEFAULT_SETTINGS, Config, Profile
 from cas.usage import Effective
 from tests.helpers import PRO_ACCOUNT, IsolatedHome
@@ -139,3 +139,28 @@ class LimitExpiresTest(LimitBase):
         self.assertFalse(lim.over(self.now + 4 * HOUR))
         self.assertTrue(lim.over(self.now + 5 * HOUR))
         self.assertFalse(picker.Limit("seven_day", None, seen=self.now).over(self.now + 6 * DAY))
+
+
+class OpenAndWaitTest(LimitBase):
+    def test_opens_on_the_account_that_frees_up_first_even_if_it_hit_its_limit_in_this_run(self):
+        """It offered a 4 h wait on the current account with another one free in 30 minutes."""
+        self.add_profile()
+
+        def first(_):
+            self.reading("default", 95, HOUR / 2)
+            self.reading("work", 10, 2 * HOUR)
+        starts, out = self.loop(self.config(), [first, lambda _: self.reading("work", 95, 4 * HOUR), lambda _: None],
+                                mode="ask", answers=["1", "", "2"])
+        self.assertEqual([s[0] for s in starts], ["default", "work", "default"], out)
+        self.assertIn(f"open Claude Code on default anyway and wait for {cli.when(self.now + HOUR / 2)}", out)
+
+    def test_the_menu_describes_the_limit_claude_code_reported(self):
+        def first(args):
+            self.reading("default", 60, HOUR, week=90, week_in=2 * DAY)
+            self.say_limit(args[1], "You've hit your weekly limit")
+            resets.record("default", resets.parse_status({"eligible": True, "grants": [
+                {"id": "g1", "resets_left": 1, "clears": ["five_hour"], "type": "session"}]}))
+        _, out = self.loop(self.config(), [first], mode="ask")
+        self.assertIn("default reached its weekly limit", out)
+        self.assertIn(f"stop here and wait for {cli.when(self.now + 2 * DAY)}", out)
+        self.assertNotIn("use 5-hour reset", out, "it wouldn't clear the weekly limit")

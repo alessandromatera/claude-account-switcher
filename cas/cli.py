@@ -574,19 +574,18 @@ class Action:
     grant: Optional[resets.Grant] = None
 
 
-def _needed_window(e: Effective, settings: Dict[str, Any]) -> str:
-    if e.week_pct is not None and e.week_pct >= float(settings.get("weekly_threshold", 97)):
-        return "seven_day"
-    return "five_hour"
-
-
 def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile], mode: str,
-           now: Optional[float] = None, also_exclude: Sequence[str] = (),
+           now: Optional[float] = None, limited: Optional[Dict[str, picker.Limit]] = None,
            no_reset_for: Sequence[str] = ()) -> Action:
-    """At a limit: show what's left everywhere, then switch account, use a limit reset, or wait."""
+    """At a limit: show what's left everywhere, then switch account, use a limit reset, or wait.
+
+    `limited`: accounts known to be at their limit, whatever their usage reads."""
     now = time.time() if now is None else now
     s = cfg.settings
-    exclude = ({current.name} if current else set()) | set(also_exclude)
+    limited = {n: x for n, x in (limited or {}).items() if not x.over(now)}
+    limits = {r.profile.name: limited.get(r.profile.name) or picker.limit_of(r.eff, s)
+              or picker.Limit("five_hour", r.eff.five_resets) for r in rows}
+    exclude = ({current.name} if current else set()) | set(limited)
     ordered, blocked = picker.rank([(r.profile, r.eff) for r in rows], s, exclude)
     alt = ordered[0] if ordered else None
 
@@ -597,7 +596,7 @@ def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile
     for r in reset_rows:
         if not r.resets or r.profile.name in no_reset_for:
             continue
-        need = _needed_window(r.eff, s)
+        need = limits[r.profile.name].window
         grants = [g for g in r.resets.usable(now) if not g.clears or need in g.clears]
         if grants:
             reset_opt = (r, grants[0])
@@ -609,9 +608,8 @@ def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile
             reset_opt, reset_unsure = (r, None), True
 
     if current:
-        crow = next(r for r in rows if r.profile.name == current.name)
-        wait_until = crow.eff.week_resets if _needed_window(crow.eff, s) == "seven_day" else crow.eff.five_resets
-        what = "weekly" if _needed_window(crow.eff, s) == "seven_day" else "5-hour"
+        wait_until = limits[current.name].until
+        what = resets.WINDOW_NAMES[limits[current.name].window]
         print()
         print(style.warn(f"⚠ {current.name} reached its {what} limit") +
               (f" · resets {when(wait_until, now)} ({rel(wait_until, now)})" if wait_until else ""))
@@ -648,10 +646,11 @@ def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile
     # prompt, see its own reset time) on the account that frees up first, instead of leaving you at a prompt.
     open_opt: Optional[int] = None
     if not alt:
-        cands: List[Tuple[Optional[float], Profile]] = [(b.until, b.profile) for b in blocked
-                                                       if b.profile.logged_in()]
-        if current and current.logged_in():
-            cands.append((wait_until, current))
+        # `blocked` leaves out the excluded accounts: the current one and those that hit their limit earlier
+        waiting = {b.profile.name for b in blocked} | {n for n in limited if cfg.get(n).enabled}
+        cands: List[Tuple[Optional[float], Profile]] = [
+            (limits[r.profile.name].until, r.profile) for r in rows if r.profile.logged_in()
+            and r.profile.name in waiting | ({current.name} if current else set())]
         timed = [c for c in cands if c[0]]
         pick = min(timed, key=lambda c: c[0]) if timed else (cands[0] if cands else None)
         if pick:
@@ -912,8 +911,7 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
             return rc
         limited[p.name] = hit
         rows = gather(cfg)
-        action = decide(cfg, rows, style, p, mode, also_exclude=[n for n, x in limited.items() if not x.over(now)],
-                        no_reset_for=reset_offered)
+        action = decide(cfg, rows, style, p, mode, limited=limited, no_reset_for=reset_offered)
         resume = ["--resume", session] if session else ["--continue"]
         cut = agents_to_continue(cfg, session, since=started - 5) if action.profile else []
         if action.kind in ("switch", "start") and action.profile:
