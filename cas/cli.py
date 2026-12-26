@@ -2482,6 +2482,39 @@ def cmd_statusline(_args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------------- argparse
 
+# Options of the commands that also take arguments for claude: (without a value, with a value).
+_RESUME_FLAGS = {"-h", "--help", "-y", "--yes", "--no-agents"}
+OWN_FLAGS = {"handoff": (_RESUME_FLAGS, {"--session"}),
+             "receive": (_RESUME_FLAGS | {"--list", "--discard"}, {"--session"})}
+
+
+def split_claude_args(cmd: str, argv: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """(cas's own arguments, claude's). cas's flags count on either side of the account name, up to
+    `--`; the name comes before anything meant for claude."""
+    plain, valued = OWN_FLAGS[cmd]
+    name: List[str] = []
+    own: List[str] = []
+    rest: List[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        key = a.split("=", 1)[0]
+        if a == "--":
+            rest += argv[i + 1:]
+            break
+        if key in valued and "=" not in a:
+            own += argv[i:i + 2]
+            i += 1
+        elif key in valued or a in plain:
+            own.append(a)
+        elif not name and not rest and not a.startswith("-"):
+            name.append(a)
+        else:
+            rest.append(a)
+        i += 1
+    return name + own, rest
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="cas", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", action="version", version=f"cas {__version__}")
@@ -2539,20 +2572,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("run", help="start Claude Code on an account (cas run --help)")
 
-    s = sub.add_parser("handoff", help="resume this directory's last conversation on another account")
+    s = sub.add_parser("handoff", help="resume this directory's last conversation on another account",
+                       usage="%(prog)s [options] [profile] [--] [claude args...]")
     s.add_argument("profile", nargs="?")
     s.add_argument("--session", help="conversation id (default: latest here)")
     s.add_argument("-y", "--yes", action="store_true", help="later handoffs without asking")
     s.add_argument("--no-agents", action="store_true",
                    help="don't ask Claude to continue the agents the last session stopped")
-    s.add_argument("claude_args", nargs=argparse.REMAINDER)
-    s.set_defaults(fn=cmd_handoff)
+    s.set_defaults(fn=cmd_handoff, claude_args=[])
 
     s = sub.add_parser("send", help="put this directory's last conversation in the shared folder, for another machine")
     s.add_argument("--session", help="conversation id or its start (default: this session, or the latest here)")
     s.set_defaults(fn=cmd_send)
 
-    s = sub.add_parser("receive", help="continue here a conversation another machine sent (cas send)")
+    s = sub.add_parser("receive", help="continue here a conversation another machine sent (cas send)",
+                       usage="%(prog)s [options] [profile] [--] [claude args...]")
     s.add_argument("profile", nargs="?", help="account to run it on (default: the one cas run would pick)")
     s.add_argument("--session", help="conversation id or its start (default: the one sent for this folder)")
     s.add_argument("--list", action="store_true", help="show what's waiting in the shared folder")
@@ -2560,8 +2594,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-y", "--yes", action="store_true", help="later handoffs without asking")
     s.add_argument("--no-agents", action="store_true",
                    help="don't ask Claude to continue the agents the last session stopped")
-    s.add_argument("claude_args", nargs=argparse.REMAINDER)
-    s.set_defaults(fn=cmd_receive)
+    s.set_defaults(fn=cmd_receive, claude_args=[])
 
     s = sub.add_parser("reset", help="use a limit reset after showing what's left, or record the ones you have")
     s.add_argument("profile", nargs="?")
@@ -2651,8 +2684,14 @@ def _main(argv: List[str]) -> int:
         return cmd_claude(argv[1:])
     if argv and argv[0] == REFRESH_CMD:
         return cmd_refresh(argv[1:])
+    claude_args: List[str] = []
+    if argv and argv[0] in OWN_FLAGS:
+        own, claude_args = split_claude_args(argv[0], argv[1:])
+        argv = [argv[0], *own]
     ap = build_parser()
     args = ap.parse_args(argv)
+    if claude_args:
+        args.claude_args = claude_args
     if not getattr(args, "fn", None):
         ap.print_help()
         return 0
