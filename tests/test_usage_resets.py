@@ -213,6 +213,19 @@ class SourcesTest(IsolatedHome):
         self.assertTrue(usage.record_snapshot(hub.name, late))
         self.assertEqual(usage.best_snapshot(hub).source, "live")
 
+    def test_status_line_corrects_the_reset_time_a_ping_guessed(self):
+        hub = Config.load().hub()
+        t = time.time()
+        week = usage.Window(50, t + 4 * 86400)
+
+        def rec(dt, src, pct, r5):
+            return usage.record_snapshot(hub.name, usage.Snapshot(t + dt, src, usage.Window(pct, r5), week, "acct-hub"))
+
+        rec(0, "ping", 0, t + 5 * 3600)
+        self.assertFalse(rec(5, "statusline", 80, t - 60), "the window before the ping")
+        self.assertTrue(rec(60, "statusline", 20, t + 5 * 3600 - 420), "the server's window ends a bit earlier")
+        self.assertEqual(usage.best_snapshot(hub).five_hour.pct, 20)
+
     def test_weekly_only_reset_with_same_window_counts_once(self):
         hub = Config.load().hub()
         resets.set_manual(hub, 2, "weekly")

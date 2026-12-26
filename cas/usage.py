@@ -198,6 +198,8 @@ def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
     o5, n5 = old.five_hour.resets_at, snap.five_hour.resets_at
     if o5 is not None and n5 is None:
         return True  # Claude Code leaves out a window that has ended: its last response predates that
+    if old.source == "ping" and n5 is not None and n5 > old.fetched_at:
+        return False  # the window the ping opened: its end was only a guess (now + 5h)
     if o5 is not None and n5 is not None and abs(n5 - o5) >= 120:
         return n5 < o5  # windows follow each other: the later one is the newer reading
     for o, n in ((old.five_hour, snap.five_hour), (old.seven_day, snap.seven_day)):
