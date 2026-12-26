@@ -414,9 +414,6 @@ class Config:
             raise Unreadable(f"{path}: not a cas config")
         return cls(data)
 
-    def exists(self) -> bool:
-        return config_path().exists()
-
     def save(self) -> None:
         write_json_atomic(config_path(), self.data, 0o600)
 
@@ -459,9 +456,6 @@ class Config:
         sch = self.settings.get("schedule") or {}
         if isinstance(sch.get("profiles"), list):
             sch["profiles"] = [new if n == old else n for n in sch["profiles"]]
-
-    def rename_hub(self, new: str) -> None:
-        self.rename(self.hub().name, new)
 
     def current(self, env: Optional[Dict[str, str]] = None) -> Optional[Profile]:
         """Profile of the Claude Code process we are running under (status line, slash command)."""

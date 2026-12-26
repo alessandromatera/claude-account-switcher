@@ -442,7 +442,7 @@ def sync(settings: Dict, quick: bool = False, only_key: Optional[str] = None, wa
 
 def backup(settings: Dict) -> Path:
     """tar.gz of everything sharing touches on this machine, taken before the first share."""
-    dst = cas_home() / "backups" / f"before-share-{host()}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
+    dst = backups_dir() / f"before-share-{host()}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
     dst.parent.mkdir(parents=True, exist_ok=True)
     hub = hub_dir()
     with tarfile.open(dst, "w:gz") as tar:

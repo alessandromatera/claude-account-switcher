@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from . import __version__, keychain
-from .config import Profile, cas_home, keychain_account, read_json, write_json_atomic
+from .config import Profile, keychain_account, logs_dir, read_json, write_json_atomic
 
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"  # Claude Code's
@@ -148,7 +148,7 @@ def expired(oauth: Dict[str, Any], now: float, margin: float = 60) -> bool:
 
 def _log(profile: Profile, msg: str) -> None:
     try:
-        log = cas_home() / "logs" / "renew.log"
+        log = logs_dir() / "renew.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {profile.name}: {msg}\n")

@@ -36,10 +36,11 @@ from .config import (
     Profile,
     UnknownProfile,
     Unreadable,
-    backups_dir,
     cas_home,
     home,
     hub_dir,
+    logs_dir,
+    new_backup,
     profiles_root,
     read_json,
     read_json_strict,
@@ -638,7 +639,7 @@ def prime_others(cfg: Config, target: Profile, style: Style, now: Optional[float
         last = load_state(q.name).get("prime_spawned_at", 0)
         if now - float(last) < 600:  # one already on its way
             continue
-        log = cas_home() / "logs" / f"prime-{q.name}.log"
+        log = logs_dir() / f"prime-{q.name}.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         try:
             with open(log, "a") as fh:
@@ -681,7 +682,7 @@ def refresh_in_background(cfg: Config, skip: Sequence[str] = (), now: Optional[f
 
     if not change_state("_refresh", claim, quick=True):
         return []  # nothing left to do, or another writer is busy: the next status line tries again
-    log = cas_home() / "logs" / "refresh.log"
+    log = logs_dir() / "refresh.log"
     try:
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "w") as fh:  # only the last run: this happens every time a session starts
@@ -1594,7 +1595,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
 def _log_share(actions: List[str]) -> None:
     if not actions:
         return
-    log = cas_home() / "logs" / "share.log"
+    log = logs_dir() / "share.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     with open(log, "a", encoding="utf-8") as fh:
@@ -1657,8 +1658,7 @@ def set_share_hooks(enable: bool) -> str:
     else:
         data.pop("hooks", None)
     if path.exists():
-        backups_dir().mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, backups_dir() / f"settings.json.before-share-hooks.{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, new_backup("settings.json.before-share-hooks"))
     write_json_atomic(path, data)
     return "sync hooks " + ("installed (session start: everything; after each reply: that project's memory)"
                             if enable else "removed")
@@ -1719,7 +1719,7 @@ def cmd_share(args: argparse.Namespace) -> int:
     for a in acts[:20]:
         print(f"  {a}")
     if len(acts) > 20:
-        print(f"  … {len(acts) - 20} more (all in {cas_home() / 'logs' / 'share.log'})")
+        print(f"  … {len(acts) - 20} more (all in {logs_dir() / 'share.log'})")
     others = [m for m in shared.machines(store) if m.get("host") != shared.host()]
     print(f"Done: {len(acts)} change(s)." + ("" if others else " Run `cas share --store <same folder>` on the other "
                                                                "machine once the folder has synced there."))
@@ -1905,7 +1905,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
             for e in entries:
                 byday.setdefault(f"{e['Hour']:02d}:{e['Minute']:02d}", []).append(planner.DAY_NAMES[e["Weekday"] % 7])
             print(f"{name}: " + "; ".join(f"{t} ({','.join(d)})" for t, d in sorted(byday.items())))
-        print(f"Logs: {cas_home() / 'logs'}")
+        print(f"Logs: {logs_dir()}")
         return 0
 
     sch = _schedule_from_args(cfg, args)
@@ -1988,8 +1988,7 @@ def install_statusline(cfg: Config, script: Optional[Path] = None) -> str:
     if cur_cmd and not ours:
         cfg.settings["statusline_chain"] = cur_cmd
     if path.exists():
-        backups_dir().mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, backups_dir() / f"settings.json.before-cas.{time.strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(path, new_backup("settings.json.before-cas"))
     data["statusLine"] = {"type": "command", "command": want, "padding": 0}
     write_json_atomic(path, data)
     return "status line installed" + (" (your previous one still runs first)" if cur_cmd and not ours else "")
