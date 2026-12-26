@@ -6,8 +6,9 @@ resumed on another, plus skills, agents, commands, plugins, todos, plans and fil
 
 Single files are synced instead of symlinked, because Claude Code refuses to write settings
 through a symlink. Sync is three-way: cas keeps the last synced version as a base, so it knows
-which side changed. For JSON files a key-level merge resolves edits made on both sides; for
-text the newer file wins and the other is backed up.
+which side changed. For JSON files a key-level merge resolves edits made on both sides; for text,
+and for the same JSON key, the newer file wins and the other is backed up. Deleting a file in the
+hub deletes it in every profile, with a backup; hub.py makes sure that a wiped hub doesn't.
 
 Per account (never shared): .claude.json (login, caches, project trust), credentials,
 sessions/daemon/jobs (background agents), shell snapshots, history.

@@ -191,9 +191,20 @@ its login, caches and background agents stay separate. What you build up is shar
 | `projects/` (transcripts + auto-memory), `skills/`, `agents/`, `commands/`, `rules/`, `plugins/`, `output-styles/`, `hooks/`, `todos/`, `plans/`, `file-history/`, `agent-memory/` | `settings.json`, `CLAUDE.md`, `keybindings.json`, user-scope MCP servers | login, `.claude.json`, sessions/daemon/jobs, prompt history |
 
 Files are synced instead of symlinked because Claude Code refuses to write settings through a
-symlink. The sync is three-way: `cas` keeps the last synced copy as a base. When both sides edited
-a JSON file it merges key by key; for `CLAUDE.md` the newer copy wins and the other one goes to
-`~/.claude-accounts/backups/`. The sync runs every time you `cas run`, and on `cas sync`.
+symlink. The sync is three-way: `cas` keeps the last synced copy as a base. It runs every time you
+`cas run`, when that session ends, and on `cas sync`, and covers every account at once.
+
+- **Edits** made in any account reach all the others. When two places edited a JSON file it merges
+  key by key; for the same key, and for `CLAUDE.md`, the newer edit wins and the other version goes
+  to `~/.claude-accounts/backups/`.
+- **Deletions** spread when you make them in `~/.claude`: delete `CLAUDE.md`, or remove an MCP server
+  with `claude mcp remove`, and every account loses it too, after a backup. Something edited in an
+  account since then stays. A file deleted in an account's own folder is restored instead.
+- **MCP servers** go one way, from `~/.claude.json` to the accounts. Servers you add in one account
+  stay there, and cas never removes them. Change a shared one in `~/.claude`: an account's own edit
+  to it is replaced at the next sync (after a backup).
+- **If `~/.claude` is wiped or replaced**, nothing is deleted: cas brings the files back from the
+  accounts (and from the shared folder, with `cas share`).
 
 ## Sharing memory between machines
 
@@ -224,7 +235,8 @@ the current account (when `cas run` or a handoff moves to another account on one
   project's memory), plus on `cas sync`. Changes reach the other machine as fast as your folder
   syncs; a session that's already open sees them at its next start.
 - **How.** Files are copied, not symlinked into the shared folder. The sync is three-way (this
-  machine, the shared folder, and the version from the last sync), so deletions propagate. When
+  machine, the shared folder, and the version from the last sync), so deletions propagate, links in
+  `skills/` included; the deleted files are kept in `~/.claude-accounts/backups/deleted-<time>/`. When
   both machines changed a file: `MEMORY.md` indexes are merged line by line; for other files the
   newer one is kept and the other becomes `<name>.conflict-<host>` (linked from `MEMORY.md`).
   Nothing is dropped.
@@ -232,9 +244,12 @@ the current account (when `cas run` or a handoff moves to another account on one
   - The first `cas share` on each machine writes a full backup to `~/.claude-accounts/backups/`.
   - If the shared folder changes, is emptied or is replaced, cas starts a fresh sync and re-shares
     this machine's files instead of reading their absence as deletions.
+  - If this machine's `~/.claude`, or a project's folder in it, is gone, cas restores it from the
+    shared folder instead of deleting the shared copy.
   - If most of a memory folder vanishes at once, cas doesn't delete those files here; it logs a
     warning.
-  - Files a cloud client hasn't downloaded yet (`.icloud` placeholders) are skipped until they arrive.
+  - Files a cloud client hasn't downloaded yet (`.icloud` placeholders, or online-only files that can't
+    be read while offline) are skipped until they arrive.
 - **Not shared.** Logins, conversations (transcripts) and `settings.json`, which hold
   machine-specific paths. Log in separately on each machine; copying tokens between machines would
   make one log the other out when its token refreshes. A conversation moves when you ask:
