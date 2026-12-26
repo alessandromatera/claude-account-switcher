@@ -2,6 +2,7 @@ import json
 import os
 import time
 import unittest
+from unittest import mock
 
 from cas import profiles as prof
 from cas.config import Config, Profile
@@ -13,6 +14,10 @@ class ProfilesTest(IsolatedHome):
         p = Profile(name=name, config_dir=self.home / ".claude-accounts" / "profiles" / name)
         prof.create_dir(p)
         return p
+
+    def backups(self):
+        d = self.home / ".claude-accounts" / "backups"
+        return [p for p in sorted(d.rglob("*")) if p.is_file()]
 
     def test_create_links_and_seed(self):
         (self.hub / "settings.json").write_text(json.dumps({"model": "opus"}))
@@ -74,6 +79,19 @@ class ProfilesTest(IsolatedHome):
         self.assertEqual((self.hub / "CLAUDE.md").read_text(), "profile edit")
         backups = list((self.home / ".claude-accounts" / "backups").iterdir())
         self.assertEqual(backups[0].read_text(), "hub edit")
+
+    def test_backups_made_in_the_same_second_are_all_kept(self):
+        (self.hub / "CLAUDE.md").write_text("v1")
+        a, b = self.make("a"), self.make("b")
+        now = time.time()
+        for path, text, age in ((self.hub, "hub edit", 300), (a.dir, "a edit", 200), (b.dir, "b edit", 100)):
+            (path / "CLAUDE.md").write_text(text)
+            os.utime(path / "CLAUDE.md", (now - age, now - age))
+        with mock.patch("time.strftime", return_value="20260101-000000"):
+            prof.sync_files(a)
+            prof.sync_files(b)
+        self.assertEqual((self.hub / "CLAUDE.md").read_text(), "b edit")
+        self.assertEqual({p.read_text() for p in self.backups()}, {"hub edit", "a edit"})
 
     def test_real_dir_in_profile_is_merged_into_hub(self):
         p = self.make()

@@ -19,18 +19,17 @@ import hashlib
 import json
 import os
 import shutil
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .config import (
     Profile,
     Unreadable,
-    backups_dir,
     cas_home,
     copy_atomic,
     hub_dir,
     hub_json,
+    new_backup,
     read_json,
     read_json_strict,
     write_json_atomic,
@@ -72,8 +71,7 @@ def _base_path(profile: Profile, name: str) -> Path:
 
 
 def _backup(path: Path, tag: str) -> Path:
-    dst = backups_dir() / f"{path.name}.{tag}.{time.strftime('%Y%m%d-%H%M%S')}"
-    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst = new_backup(f"{path.name}.{tag}")
     shutil.copy2(path, dst)
     return dst
 

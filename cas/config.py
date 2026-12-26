@@ -132,6 +132,16 @@ def backups_dir() -> Path:
     return cas_home() / "backups"
 
 
+def new_backup(name: str) -> Path:
+    """A free path in backups/ for a copy called `name`: two backups can fall in the same second."""
+    first = backups_dir() / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}"
+    path, n = first, 2
+    while path.exists():
+        path, n = first.with_name(f"{first.name}-{n}"), n + 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 # --------------------------------------------------------------------------- json io
 
 class Unreadable(Exception):
