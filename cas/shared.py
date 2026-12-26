@@ -10,6 +10,7 @@ Store layout (<store> is a folder your machines keep in sync):
     agents/ commands/ skills/      your agents, commands and skills (not skills/synced: that one
                                    is Claude Code's own per-account sync of claude.ai skills)
     skills-links.json              top-level skills that are symlinks under projects_root
+    skills-links-removed/          one file per link deleted on purpose
     handoffs/                      conversations on their way to another machine (cas send; transfer.py)
 
 Files are copied, never symlinked into the shared folder (Claude Code refuses some writes through symlinks).
@@ -305,7 +306,9 @@ def sync_skill_links(store: Path, base: Path, settings: Dict, actions: List[str]
     """Three-way like the files, with a skill's target relative to projects_root as its content.
 
     The base lists only links this machine had in common with the shared folder, so one whose
-    project isn't here (never linked) doesn't look deleted.
+    project isn't here (never linked) doesn't look deleted. The list is one file, so when two machines
+    change it at once the sync client keeps one version: a link missing from it counts as deleted only
+    with a note in skills-links-removed/, and is listed again otherwise.
     """
     root = projects_root(settings)
     root_real = Path(os.path.realpath(root))
@@ -330,6 +333,15 @@ def sync_skill_links(store: Path, base: Path, settings: Dict, actions: List[str]
     links, agreed = dict(shared or {}), {}
     for name in sorted({*here, *links, *known}):
         mine, theirs, old = here.get(name), links.get(name), known.get(name)
+        note_path = store / "skills-links-removed" / f"{name}.json"
+        note = read_json(note_path, None)
+        removed = note.get("target") if isinstance(note, dict) else None  # what it pointed to
+        if mine is not None and mine == removed != old:  # made again here
+            note_path.unlink()
+            removed = None
+        if theirs is not None and theirs == removed:  # an older list came back
+            del links[name]
+            theirs = None
         link, target = skills / name, root / theirs if theirs else None
         if name in here and mine is None:  # points outside projects_root: this machine's own business
             if old:
@@ -337,13 +349,16 @@ def sync_skill_links(store: Path, base: Path, settings: Dict, actions: List[str]
         elif mine == theirs:
             if mine:
                 agreed[name] = mine
-        elif mine == old and theirs is None:
+        elif mine is not None and mine == old == removed and theirs is None:
             actions.append(f"skills/{name}: link removed, as on the other machine (it pointed to {os.readlink(link)})")
             link.unlink()
-        elif theirs == old and mine is None:
-            del links[name]
+        elif mine is None and old is not None and theirs in (old, None):
+            links.pop(name, None)
+            if removed == old:
+                continue  # deleted on both
+            write_json_atomic(note_path, {"target": old}, 0o644)
             actions.append(f"skills/{name}: link removal shared")
-        elif mine is not None and mine != old:  # new or changed here
+        elif mine is not None and (mine != old or theirs is None):  # new or changed here, or lost from the list
             links[name] = agreed[name] = mine
         elif target is not None and target.exists() and (mine or not link.exists()):  # new or changed there
             if mine:

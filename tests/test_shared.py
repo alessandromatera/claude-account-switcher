@@ -382,6 +382,42 @@ class TwoMachines(unittest.TestCase):
         self.sync("desktop")
         self.assertEqual(json.loads(manifest.read_text()), {"tone": "tone"}, "written again from this machine")
 
+    def _relink(self, name, skill):
+        h = self.homes[name]
+        (h / "code" / skill).mkdir(exist_ok=True)
+        link = h / ".claude" / "skills" / skill
+        link.symlink_to(h / "code" / skill)
+        return link
+
+    def test_links_made_on_two_machines_at_once_both_survive(self):
+        """The list is one file: a sync client keeps one machine's version and drops the other's."""
+        self._linked_skill()
+        manifest = self.store / "skills-links.json"
+        before = manifest.read_text()
+        foo = self._relink("laptop", "foo")
+        self.sync("laptop")
+        manifest.write_text(before)  # the desktop hasn't received the laptop's version...
+        bar = self._relink("desktop", "bar")
+        self.sync("desktop")  # ...and the one it writes wins
+        self.sync("laptop")
+        self.assertTrue(foo.is_symlink(), "nobody removed it")
+        self.sync("desktop")
+        self.assertTrue(bar.is_symlink())
+        self.assertEqual(sorted(json.loads(manifest.read_text())), ["bar", "foo", "tone"])
+
+    def test_a_link_deletion_survives_an_older_list(self):
+        a, b = self._linked_skill()
+        manifest = self.store / "skills-links.json"
+        before = manifest.read_text()
+        a.unlink()
+        self.sync("laptop")
+        manifest.write_text(before)
+        self.sync("desktop")
+        self.sync("laptop")
+        self.assertFalse(a.is_symlink())
+        self.assertFalse(b.is_symlink())
+        self.assertEqual(json.loads(manifest.read_text()), {})
+
     def test_a_link_replaced_by_a_real_skill_keeps_both_project_folders_untouched(self):
         a, b = self._linked_skill()
         a.unlink()
