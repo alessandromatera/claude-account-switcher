@@ -223,6 +223,26 @@ class TwoMachines(unittest.TestCase):
         self.sync("laptop")
         self.assertEqual((self.store / "user" / "CLAUDE.md").read_text(), "v2")
 
+    def test_a_file_that_cannot_be_read_now_is_not_a_deletion(self):
+        a, h = self.mem("laptop"), self.homes["laptop"] / ".claude"
+        (a / "MEMORY.md").write_text("- a\n")
+        (a / "a.md").write_text("a fact")
+        (h / "CLAUDE.md").write_text("# me\n")
+        self.sync("laptop")
+        away = [self.store / "memory" / "Projects-X" / "a.md", self.store / "user" / "CLAUDE.md"]
+        for p in away:  # like an online-only file while offline
+            p.chmod(0)
+        (a / "MEMORY.md").write_text("- a, edited\n")
+        acts = self.sync("laptop")
+        self.assertEqual(sum("can't be read" in x for x in acts), 2, acts)
+        self.assertEqual((a / "a.md").read_text(), "a fact")
+        self.assertEqual((h / "CLAUDE.md").read_text(), "# me\n")
+        self.assertEqual((self.store / "memory" / "Projects-X" / "MEMORY.md").read_text(), "- a, edited\n",
+                         "the others are still synced")
+        for p in away:
+            p.chmod(0o644)
+        self.assertEqual(self.sync("laptop"), [])
+
     def test_icloud_placeholders_are_skipped(self):
         a, _ = self._seed(2)
         shared_dir = self.store / "memory" / "Projects-X"

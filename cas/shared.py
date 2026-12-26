@@ -56,12 +56,20 @@ def base_root() -> Path:
 # --------------------------------------------------------------------------- tree sync
 
 def _sha(p: Path) -> Optional[str]:
+    """None if there's no such file. OSError if it can't be read now, which isn't a deletion."""
     try:
         if p.is_symlink() or not p.is_file():
             return None
         return hashlib.sha256(p.read_bytes()).hexdigest()
-    except OSError:
+    except FileNotFoundError:
         return None
+
+
+def _same(p: Path, q: Path) -> bool:
+    try:
+        return _sha(p) == _sha(q)
+    except OSError:
+        return False
 
 
 def _files(root: Path, exclude_top: Set[str] = frozenset()) -> Set[Path]:
@@ -147,7 +155,7 @@ def sync_tree(local: Path, store: Path, base: Path, area: str, actions: List[str
         actions.append(f"{area}: this machine's folder was gone; restored from the shared folder")
     store_files, base_files = _files(store, exclude_top), _files(base, exclude_top)
     rels = {r for r in _files(local, exclude_top) | store_files | base_files if not _linked(local, r)}
-    gone = [r for r in base_files - store_files if _sha(local / r) == _sha(base / r)]
+    gone = [r for r in base_files - store_files if _same(local / r, base / r)]
     protect = len(gone) >= MASS_DELETE_MIN and len(gone) > MASS_DELETE_SHARE * len(base_files)
     if protect:
         actions.append(f"{area}: {len(gone)} of {len(base_files)} files vanished from the shared folder at once; "
@@ -156,7 +164,11 @@ def sync_tree(local: Path, store: Path, base: Path, area: str, actions: List[str
     pointers: List[str] = []
     for rel in sorted(rels):
         a, b, o = local / rel, store / rel, base / rel
-        ha, hb, ho = _sha(a), _sha(b), _sha(o)
+        try:
+            ha, hb, ho = _sha(a), _sha(b), _sha(o)
+        except OSError as e:
+            actions.append(f"{area}/{rel}: can't be read right now ({e.strerror}); skipped")
+            continue
         if ha == hb:
             if ho != ha:
                 _put(a if ha else None, o, base)
@@ -211,7 +223,11 @@ def sync_file(local: Path, store: Path, base: Path, area: str, actions: List[str
     if local.is_symlink() and not local.exists():
         return  # its target is away, which says nothing about the file
     a, b, o = Path(os.path.realpath(local)), store, base  # through a link (dotfiles), never replacing it
-    ha, hb, ho = _sha(a), _sha(b), _sha(o)
+    try:
+        ha, hb, ho = _sha(a), _sha(b), _sha(o)
+    except OSError as e:
+        actions.append(f"{area}: can't be read right now ({e.strerror}); skipped")
+        return
     if ha == hb:
         if ho != ha:
             _put(a if ha else None, o, o.parent)
