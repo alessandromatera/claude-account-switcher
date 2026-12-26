@@ -170,6 +170,59 @@ class TwoMachines(unittest.TestCase):
         self.assertFalse((self.store / "user" / "CLAUDE.md").exists())
         self.assertFalse((self.store / "agents" / "one.md").exists())
 
+    def test_shared_deletions_are_backed_up_on_both_machines(self):
+        (self.mem("laptop") / "MEMORY.md").write_text("- a\n")
+        (self.mem("laptop") / "a.md").write_text("a fact")
+        (self.homes["laptop"] / ".claude" / "CLAUDE.md").write_text("# me\n")
+        self.sync("laptop")
+        self.sync("desktop")
+        (self.mem("laptop") / "a.md").unlink()
+        (self.homes["laptop"] / ".claude" / "CLAUDE.md").unlink()
+        self.sync("laptop")
+        self.sync("desktop")
+        self.assertFalse((self.mem("desktop") / "a.md").exists())
+        self.assertFalse((self.homes["desktop"] / ".claude" / "CLAUDE.md").exists())
+        for name, h in self.homes.items():
+            saved = [p.read_text() for p in (h / ".claude-accounts" / "backups").rglob("*") if p.is_file()]
+            self.assertEqual(sorted(saved), ["# me\n", "a fact"], name)
+
+    def test_removing_a_project_folder_does_not_delete_its_memory_everywhere(self):
+        a = self.mem("laptop")
+        (a / "MEMORY.md").write_text("- fact\n")
+        (self.mem("laptop", "Projects/Y") / "MEMORY.md").write_text("- y\n")
+        self.sync("laptop")
+        shutil.rmtree(a.parent)  # e.g. to clear old conversations
+        acts = self.sync("laptop")
+        self.assertTrue(any("restored" in x for x in acts), acts)
+        self.assertEqual((a / "MEMORY.md").read_text(), "- fact\n")
+        self.assertTrue((self.store / "memory" / "Projects-X" / "MEMORY.md").exists())
+
+    def test_files_that_became_symlinks_are_not_deleted_on_the_other_machine(self):
+        h, dotfiles = self.homes["laptop"] / ".claude", self.homes["laptop"] / "dotfiles"
+        (h / "agents").mkdir()
+        dotfiles.mkdir()
+        for f in ("CLAUDE.md", "agents/one.md"):
+            (h / f).write_text("v1")
+        self.sync("laptop")
+        self.sync("desktop")
+        for f in ("CLAUDE.md", "agents/one.md"):  # moved into a dotfiles folder
+            shutil.move(str(h / f), str(dotfiles / Path(f).name))
+            os.symlink(str(dotfiles / Path(f).name), str(h / f))
+        self.sync("laptop")
+        self.sync("desktop")
+        d = self.homes["desktop"] / ".claude"
+        self.assertEqual([(d / f).read_text() for f in ("CLAUDE.md", "agents/one.md")], ["v1", "v1"])
+        # CLAUDE.md is still synced both ways, through the link
+        (d / "CLAUDE.md").write_text("v2")
+        self.sync("desktop")
+        self.sync("laptop")
+        self.assertTrue((h / "CLAUDE.md").is_symlink())
+        self.assertEqual((dotfiles / "CLAUDE.md").read_text(), "v2")
+        # a link whose target is away (unmounted disk) says nothing
+        (dotfiles / "CLAUDE.md").rename(dotfiles / "away.md")
+        self.sync("laptop")
+        self.assertEqual((self.store / "user" / "CLAUDE.md").read_text(), "v2")
+
     def test_icloud_placeholders_are_skipped(self):
         a, _ = self._seed(2)
         shared_dir = self.store / "memory" / "Projects-X"

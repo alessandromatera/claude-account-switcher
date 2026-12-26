@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from . import hub
-from .config import cas_home, copy_atomic, home, hub_dir, read_json, write_json_atomic, write_text_atomic
+from .config import backups_dir, cas_home, copy_atomic, home, hub_dir, read_json, write_json_atomic, write_text_atomic
 
 SKIP_NAMES = {".DS_Store", "Icon\r", ".dropbox", ".dropbox.attr"}  # Finder and sync-client metadata
 SKIP_DIRS = {"__pycache__", "node_modules", ".git", ".venv"}
@@ -101,6 +101,19 @@ def _put(src: Optional[Path], dst: Path, root: Path) -> None:
         _prune(dst, root)
 
 
+def _retire(o: Path, root: Path, label: str) -> None:
+    """A deletion was shared: keep the last synced copy, which is what was deleted, in backups/."""
+    dst = backups_dir() / f"deleted-{time.strftime('%Y%m%d-%H%M%S')}" / label
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(o, dst)
+    _prune(o, root)
+
+
+def _linked(root: Path, rel: Path) -> bool:
+    """True if `rel` is a symlink on this machine, or inside one: not a file cas copies, nor deleted."""
+    return any((root / p).is_symlink() for p in (rel, *rel.parents) if p != Path("."))
+
+
 def _union_lines(primary: str, other: str) -> str:
     lines = primary.rstrip("\n").split("\n") if primary.strip() else []
     seen = {line.rstrip() for line in lines}
@@ -127,8 +140,13 @@ def sync_tree(local: Path, store: Path, base: Path, area: str, actions: List[str
     if _placeholders(store):
         actions.append(f"{area}: some shared files aren't downloaded yet (iCloud); skipped this time")
         return
+    if memory and base.is_dir() and store.is_dir() and not local.is_dir():
+        # Clearing a project's conversations takes its memory folder along: not a wish to forget it
+        # on every machine. Without a base this is a first sync, which copies it back.
+        shutil.rmtree(base)
+        actions.append(f"{area}: this machine's folder was gone; restored from the shared folder")
     store_files, base_files = _files(store, exclude_top), _files(base, exclude_top)
-    rels = _files(local, exclude_top) | store_files | base_files
+    rels = {r for r in _files(local, exclude_top) | store_files | base_files if not _linked(local, r)}
     gone = [r for r in base_files - store_files if _sha(local / r) == _sha(base / r)]
     protect = len(gone) >= MASS_DELETE_MIN and len(gone) > MASS_DELETE_SHARE * len(base_files)
     if protect:
@@ -146,14 +164,19 @@ def sync_tree(local: Path, store: Path, base: Path, area: str, actions: List[str
         if ha == ho and hb is None and protect:  # looks like a lost folder, not a deletion: push it back
             _put(a, b, store)
             continue
-        if ha == ho:  # only the shared copy changed
-            _put(b if hb else None, a, local)
-            _put(b if hb else None, o, base)
-            actions.append(f"{area}/{rel}: {'updated from' if hb else 'deleted, as on'} the other machine")
+        if ho is not None and (ha, hb) in ((ho, None), (None, ho)):  # deleted on one side only
+            _put(None, a, local)
+            _put(None, b, store)
+            _retire(o, base, f"{area}/{rel}")
+            actions.append(f"{area}/{rel}: {'deleted, as on the other machine' if ha else 'deletion shared'}")
+        elif ha == ho:  # only the shared copy changed
+            _put(b, a, local)
+            _put(b, o, base)
+            actions.append(f"{area}/{rel}: updated from the other machine")
         elif hb == ho:  # only this machine changed
-            _put(a if ha else None, b, store)
-            _put(a if ha else None, o, base)
-            actions.append(f"{area}/{rel}: {'shared' if ha else 'deletion shared'}")
+            _put(a, b, store)
+            _put(a, o, base)
+            actions.append(f"{area}/{rel}: shared")
         elif ha is None or hb is None:  # deleted on one side, changed on the other: keep the change
             keep = b if ha is None else a
             _put(keep, a, local)
@@ -185,19 +208,26 @@ def sync_tree(local: Path, store: Path, base: Path, area: str, actions: List[str
 
 def sync_file(local: Path, store: Path, base: Path, area: str, actions: List[str]) -> None:
     """One text file, same rules as sync_tree; edits on both sides are merged line by line."""
-    a, b, o = local, store, base
+    if local.is_symlink() and not local.exists():
+        return  # its target is away, which says nothing about the file
+    a, b, o = Path(os.path.realpath(local)), store, base  # through a link (dotfiles), never replacing it
     ha, hb, ho = _sha(a), _sha(b), _sha(o)
     if ha == hb:
         if ho != ha:
             _put(a if ha else None, o, o.parent)
         return
-    if ha == ho:
-        _put(b if hb else None, a, a.parent)
-        _put(b if hb else None, o, o.parent)
+    if ho is not None and (ha, hb) in ((ho, None), (None, ho)):
+        _put(None, local, local.parent)
+        _put(None, b, b.parent)
+        _retire(o, o.parent, area)
+        actions.append(f"{area}: {'deleted, as on the other machine' if ha else 'deletion shared'}")
+    elif ha == ho:
+        _put(b, a, a.parent)
+        _put(b, o, o.parent)
         actions.append(f"{area}: updated from the other machine")
     elif hb == ho:
-        _put(a if ha else None, b, b.parent)
-        _put(a if ha else None, o, o.parent)
+        _put(a, b, b.parent)
+        _put(a, o, o.parent)
         actions.append(f"{area}: shared")
     elif ha is None or hb is None:
         keep = b if ha is None else a
