@@ -1194,17 +1194,10 @@ def open_elsewhere(cfg: Config, session: str, t: Path) -> bool:
     "open"). Without it (an older Claude Code), a transcript written in the last 90s counts as open."""
     seen = False
     for d in [p.dir for p in cfg.profile_list()] + [hub_dir()]:
-        reg = d / "sessions"
-        if not reg.is_dir():
-            continue
-        seen = True
-        for f in reg.glob("*.json"):
-            try:
-                e = json.loads(f.read_text())
-                if e["sessionId"] == session and int(e["pid"]) != os.getpid() and renew.session_alive(e):
-                    return True
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+        running = renew.claude_running(d, session)
+        if running:
+            return True
+        seen = seen or running is not None
     return False if seen else time.time() - last_activity(t) < 90
 
 

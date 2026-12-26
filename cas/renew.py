@@ -123,15 +123,18 @@ def session_alive(entry: Dict[str, Any]) -> bool:
         return True  # can't tell (an older Claude Code doesn't record it): the pid has to do
 
 
-def claude_running(config_dir: Path) -> Optional[bool]:
-    """Whether a Claude Code session runs on this config dir, from `<dir>/sessions/<pid>.json`.
+def claude_running(config_dir: Path, session: Optional[str] = None) -> Optional[bool]:
+    """Whether a Claude Code session (this one, if given) runs on this config dir, from `<dir>/sessions/<pid>.json`.
     None when it can't tell (a Claude Code too old to keep that registry)."""
     reg = config_dir / "sessions"
     if not reg.is_dir():
         return None
     for f in reg.glob("*.json"):
         try:
-            if session_alive(json.loads(f.read_text())):
+            entry = json.loads(f.read_text())
+            if session is not None and entry["sessionId"] != session:
+                continue
+            if session_alive(entry):
                 return True
         except (OSError, ValueError, KeyError, TypeError):
             continue
