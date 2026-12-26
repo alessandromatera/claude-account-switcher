@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from cas import profiles as prof
-from cas.config import Config, Profile
+from cas.config import Config, Profile, cas_home
 from tests.helpers import IsolatedHome
 
 
@@ -197,6 +197,32 @@ class ProfilesTest(IsolatedHome):
         prof.sync_all([a, b])
         for d in (self.hub, a.dir, b.dir):
             self.assertEqual(self.read_json(d / "settings.json"), {"model": "opus"})
+
+    def test_a_hub_wiped_before_cas_first_looked_is_restored_too(self):
+        """Older versions kept no note of the hub, and their bases can't tell a wipe from deletions."""
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        (self.hub / "projects" / "-x").mkdir()
+        a = self.make("a")
+        prof.sync_all([a])
+        (cas_home() / "hub-seen.json").unlink()
+        shutil.rmtree(self.hub)
+        (self.hub / "projects" / "-new").mkdir(parents=True)
+        prof.sync_all([a])
+        self.assertEqual((self.hub / "CLAUDE.md").read_text(), "# me\n")
+        (self.hub / "CLAUDE.md").unlink()
+        prof.sync_all([a])
+        self.assertFalse((a.dir / "CLAUDE.md").exists(), "from then on a deletion is one")
+
+    def test_a_replaced_hub_without_conversations_is_noticed(self):
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        a = self.make("a")
+        shutil.rmtree(self.hub / "projects")
+        (self.hub / "projects").mkdir()
+        prof.sync_all([a])
+        self.hub.rename(self.home / "old")
+        self.hub.mkdir()
+        prof.sync_all([a])
+        self.assertEqual((self.hub / "CLAUDE.md").read_text(), "# me\n")
 
     def test_a_wiped_hub_is_restored_from_the_accounts(self):
         for how in ("gone", "empty", "restarted"):

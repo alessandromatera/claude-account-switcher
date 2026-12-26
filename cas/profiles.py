@@ -356,10 +356,9 @@ def create_dir(profile: Profile) -> List[str]:
     assert profile.config_dir is not None
     profile.config_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(profile.config_dir, 0o700)
-    actions = []
+    actions = sync_all([profile])  # before anything writes in sync-base: see hub.forget_if_wiped
     if seed_profile_json(profile):
         actions.append("seeded .claude.json")
-    actions += sync_all([profile])
     actions += ensure_links(profile)
     return actions
 
