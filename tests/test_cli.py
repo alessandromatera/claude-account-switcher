@@ -11,7 +11,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import __version__, cli, config, current, launchd, planner, resets, shared, statusline, transcripts, ui, usage
+from cas import (__version__, claudecode, cli, config, current, launchd, planner, resets, shared, statusline,
+                 transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -200,7 +201,7 @@ class CliTest(IsolatedHome):
         self.assertIsNone(cli.latest_session(cfg, ["/my/proj"], since=time.time() + 10))
         args = ["--model", "opus", "fix it", "--add-dir", "a", "b", "-c", "--dangerously-skip-permissions",
                 "--resume", "x"]
-        self.assertEqual(cli.carry_flags(args),
+        self.assertEqual(claudecode.carry_flags(args),
                          ["--model", "opus", "--add-dir", "a", "b", "--dangerously-skip-permissions"])
 
     def test_transcript_limit_detection_ignores_conversation_text(self):

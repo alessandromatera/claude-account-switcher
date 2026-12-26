@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, keychain, statusline, ui, usage
+from cas import claudecode, cli, keychain, statusline, ui, usage
 from cas.config import Config
 from tests.helpers import IsolatedHome, patch_cas
 
@@ -125,7 +125,7 @@ class KeychainTest(IsolatedHome):
         self.keychain_login(time.time())
         style = ui.Style(False)
         with mock.patch.object(keychain, "unlock") as unlock, redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=False)
+            claudecode.ensure_login(self.p, style, interactive=False)
         unlock.assert_not_called()
         self.assertIn("security unlock-keychain", out.getvalue())
 
@@ -138,7 +138,7 @@ class KeychainTest(IsolatedHome):
                 mock.patch("sys.stdin.isatty", return_value=True), \
                 mock.patch("builtins.input", side_effect=lambda *_: answers.pop(0)), \
                 redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=True)
+            claudecode.ensure_login(self.p, style, interactive=True)
         unlock.assert_called_once()
         self.assertIn("after 5 min idle and when the Mac sleeps", out.getvalue())
         self.assertEqual(self.sec.settings, "no-timeout")
@@ -146,7 +146,7 @@ class KeychainTest(IsolatedHome):
 
         self.sec.calls.clear()
         with mock.patch.object(keychain, "unlock") as unlock, redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=True)  # unlocked now: nothing to do
+            claudecode.ensure_login(self.p, style, interactive=True)  # unlocked now: nothing to do
         unlock.assert_not_called()
         self.assertEqual(out.getvalue(), "")
 

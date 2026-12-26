@@ -30,6 +30,16 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import __version__, agents, keychain, launchd, picker, planner, renew, resets, shared, transfer
 from . import profiles as prof
+from .claudecode import (
+    CLAUDE_SUBCOMMANDS,
+    carry_flags,
+    ensure_login,
+    find_claude,
+    has_flag,
+    in_claude_code,
+    message_in,
+    run_claude,
+)
 from .config import (
     NAME_RULES,
     SCRIPT,
@@ -76,11 +86,6 @@ MARKER = "managed by claude-account-switcher"
 PING_PROMPT = "Reply with exactly one word: ok"
 PING_SETTLE_WAITS = (0, 3, 5, 10)  # seconds before each try at reading the window a ping opened
 
-# Flags carried over when a conversation moves to another account (others, like a prompt, are not).
-CARRY_FLAGS_NOARG = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--chrome", "--verbose"}
-CARRY_FLAGS_ARG = {"--model", "--permission-mode", "--agent", "--settings", "--mcp-config", "--effort"}
-CARRY_FLAGS_MULTI = {"--add-dir"}
-
 
 # --------------------------------------------------------------------------- data gathering
 
@@ -103,23 +108,6 @@ def gather(cfg: Config, live: Optional[bool] = None, now: Optional[float] = None
         t = time.time() if now is None else now
         rows.append(Row(p, snap, effective(snap, t), resets.best_status(p, t), err))
     return rows
-
-
-def in_claude_code() -> bool:
-    return os.environ.get("CLAUDECODE") == "1"
-
-
-def find_claude(cfg: Config) -> str:
-    cand = cfg.settings.get("claude_bin")
-    if cand and os.access(cand, os.X_OK):
-        return cand
-    found = shutil.which("claude")
-    if found:
-        return found
-    fallback = home() / ".local" / "bin" / "claude"
-    if os.access(fallback, os.X_OK):
-        return str(fallback)
-    raise SystemExit(die("claude not found on PATH; install Claude Code first"))
 
 
 def cwd_candidates() -> List[str]:
@@ -147,11 +135,6 @@ def latest_session(cfg: Config, cwds: Sequence[str], since: Optional[float] = No
                 if since is None or m >= since:
                     cands.append((m, f.stem))
     return max(cands)[1] if cands else None
-
-
-CLAUDE_SUBCOMMANDS = {"agents", "attach", "auth", "auto-mode", "doctor", "gateway", "import", "install", "logs",
-                      "mcp", "plugin", "plugins", "purge", "respawn", "rm", "setup-token", "stop", "kill",
-                      "ultrareview", "update", "upgrade"}
 
 
 def session_from_args(args: Sequence[str]) -> Tuple[Optional[str], bool]:
@@ -313,44 +296,6 @@ def agents_prompt(cut: Sequence[agents.Agent], account: Optional[str], style: St
     print(style.dim(f"· {n} agent{'s' if n != 1 else ''} stopped before finishing; Claude continues "
                     f"{'them' if n != 1 else 'it'} {where}: " + ", ".join(a.name() for a in cut)))
     return [agents.resume_prompt(cut, account, machine)]
-
-
-def carry_flags(args: Sequence[str]) -> List[str]:
-    out: List[str] = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        key = a.split("=", 1)[0]
-        if key in CARRY_FLAGS_NOARG:
-            out.append(a)
-        elif key in CARRY_FLAGS_ARG:
-            if "=" in a:
-                out.append(a)
-            elif i + 1 < len(args):
-                out += [a, args[i + 1]]
-                i += 1
-        elif key in CARRY_FLAGS_MULTI:
-            out.append(a)
-            while i + 1 < len(args) and not args[i + 1].startswith("-"):
-                out.append(args[i + 1])
-                i += 1
-        i += 1
-    return out
-
-
-def message_in(args: Sequence[str]) -> Optional[str]:
-    """The message among some claude args, when it is where people put it: first or last. A last value that
-    may belong to the flag before it doesn't count."""
-    if args and not args[0].startswith("-"):
-        return args[0]
-    if len(args) > 1 and not args[-1].startswith("-") and (
-            not args[-2].startswith("-") or "=" in args[-2] or args[-2] in CARRY_FLAGS_NOARG | {"--", "-c", "--continue"}):
-        return args[-1]
-    return None
-
-
-def has_flag(args: Sequence[str], flag: str) -> bool:
-    return any(a == flag or a.startswith(flag + "=") for a in args)
 
 
 def global_state() -> Dict[str, Any]:
@@ -696,53 +641,6 @@ def cmd_refresh(names: Sequence[str]) -> int:
         if err:
             _log(f"{p.name}: {err}")
     return 0
-
-
-def ensure_login(p: Profile, style: Style, interactive: bool, out: Any = None) -> None:
-    """Before Claude Code starts on `p`: one login per account, and one Claude Code can use.
-
-    Over SSH the macOS Keychain is usually locked, and a login kept there can't be read or
-    renewed (see keychain.py). A stale Keychain copy is removed without asking; a login only
-    the locked Keychain holds needs it unlocked, which macOS asks the password for.
-    """
-    out = out or sys.stdout
-    try:
-        login, actions = keychain.settle(p)
-    except Exception:  # never stop Claude Code from starting over this
-        return
-    for a in actions:
-        print(style.dim(f"· {p.name}: {a}"), file=out)
-    if login is None or not login.stranded:
-        return
-    print(style.warn(f"{p.name}'s login is in the macOS Keychain, which is locked (usual over SSH). Claude Code "
-                     "can't read or renew it there, so it would ask you to log in again."), file=out)
-    if not (interactive and sys.stdin.isatty()):
-        print(style.dim("  Unlock it with `security unlock-keychain`, or log in again: a login made while the "
-                        "Keychain is locked goes to .credentials.json and keeps working."), file=out)
-        return
-    if not confirm("Unlock the Keychain now? macOS asks for your Mac password.", default=True):
-        print(style.dim("  Starting anyway. If Claude Code asks, /login: with the Keychain locked the login goes to "
-                        ".credentials.json, and cas drops the old Keychain copy next time."), file=out)
-        return
-    if not keychain.unlock():
-        print(style.warn("  The Keychain is still locked."), file=out)
-        return
-    print(style.good("✓ Keychain unlocked"), file=out)
-    how = keychain.autolock()
-    if how:
-        print(style.dim(f"  It locks again {how}. A session still open then can't renew its login and asks you "
-                        "to log in again."), file=out)
-        if confirm("Keep it unlocked until you log out or restart the Mac? (security set-keychain-settings)",
-                   default=False):
-            print(style.good("✓ The Keychain no longer locks by itself") if keychain.keep_unlocked()
-                  else style.warn("  Could not change the Keychain settings."), file=out)
-
-
-def run_claude(claude: str, args: List[str], p: Profile) -> int:
-    try:
-        return subprocess.call([claude, *args], env=p.env())
-    except KeyboardInterrupt:
-        return 130
 
 
 def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style: Style,
