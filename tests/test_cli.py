@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import (__version__, claudecode, cli, config, current, launchd, planner, resets, shared, statusline,
+from cas import (__version__, claudecode, cli, config, current, launchd, planner, resets, sessions, shared, statusline,
                  transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
@@ -172,7 +172,7 @@ class CliTest(IsolatedHome):
     def test_statusline_flags_a_session_started_outside_cas(self):
         self.add_profile()
         cfg = Config.load()
-        cli.set_global(last_profile="work")  # cas is on work; a stale terminal ran the claude binary
+        sessions.set_global(last_profile="work")  # cas is on work; a stale terminal ran the claude binary
         out = statusline.main("{}", cfg, {"SHELL": "/bin/zsh"})
         self.assertIn("opened outside cas, which is on work", out)
         self.assertIn("exit, then: cas init && source ~/.zshrc && claude -c", out)  # no shell function yet
@@ -187,7 +187,7 @@ class CliTest(IsolatedHome):
         # started by cas, on any account, or on an account chosen with CLAUDE_CONFIG_DIR: no warning
         self.assertNotIn("outside cas", statusline.main("{}", cfg, cfg.hub().env({})))
         self.assertNotIn("outside cas", statusline.main("{}", cfg, cfg.get("work").env({})))
-        cli.set_global(last_profile=cfg.hub().name)
+        sessions.set_global(last_profile=cfg.hub().name)
         self.assertNotIn("outside cas", statusline.main("{}", cfg, {}))
 
     def test_latest_session_and_carry_flags(self):
@@ -197,8 +197,8 @@ class CliTest(IsolatedHome):
         (d / "old.jsonl").write_text("{}")
         os.utime(d / "old.jsonl", (time.time() - 100, time.time() - 100))
         (d / "new.jsonl").write_text("{}")
-        self.assertEqual(cli.latest_session(cfg, ["/my/proj"]), "new")
-        self.assertIsNone(cli.latest_session(cfg, ["/my/proj"], since=time.time() + 10))
+        self.assertEqual(sessions.latest_session(cfg, ["/my/proj"]), "new")
+        self.assertIsNone(sessions.latest_session(cfg, ["/my/proj"], since=time.time() + 10))
         args = ["--model", "opus", "fix it", "--add-dir", "a", "b", "-c", "--dangerously-skip-permissions",
                 "--resume", "x"]
         self.assertEqual(claudecode.carry_flags(args),
@@ -212,14 +212,14 @@ class CliTest(IsolatedHome):
             {"type": "assistant", "isApiErrorMessage": True, "message": {"content": "You've hit your session limit"}},
         ]
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in lines[:1]))
-        self.assertFalse(cli.transcript_says_limit("s", ["/p"], 0))
+        self.assertFalse(sessions.transcript_says_limit("s", ["/p"], 0))
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
-        self.assertTrue(cli.transcript_says_limit("s", ["/p"], 0))
+        self.assertTrue(sessions.transcript_says_limit("s", ["/p"], 0))
         # what Claude Code writes after the limit, before you close it
         after = [{"type": "last-prompt"}, {"type": "assistant", "message": {"model": "<synthetic>", "content": "-"}},
                  {"type": "assistant", "isApiErrorMessage": True, "message": {"content": "Not logged in"}}]
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in lines + after))
-        self.assertTrue(cli.transcript_says_limit("s", ["/p"], 0), "none of these is an answer")
+        self.assertTrue(sessions.transcript_says_limit("s", ["/p"], 0), "none of these is an answer")
 
     def test_a_limit_the_session_recovered_from_is_not_a_limit(self):
         """You waited for the reset (or changed model) in the same session, went on and then exited."""
@@ -229,16 +229,16 @@ class CliTest(IsolatedHome):
                  "message": {"content": "You've hit your session limit"}}
         answer = {"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": "Done."}]}}
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in [limit, {"type": "user"}, answer]))
-        self.assertIsNone(cli.transcript_says_limit("s", ["/p"], 0))
+        self.assertIsNone(sessions.transcript_says_limit("s", ["/p"], 0))
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in [limit, answer, limit]))
-        self.assertEqual(cli.transcript_says_limit("s", ["/p"], 0), "five_hour", "hit again afterwards")
+        self.assertEqual(sessions.transcript_says_limit("s", ["/p"], 0), "five_hour", "hit again afterwards")
 
     def test_session_from_args(self):
-        self.assertEqual(cli.session_from_args(["--model", "x"]), (None, False))
-        self.assertEqual(cli.session_from_args(["--resume", "abc"]), ("abc", True))
-        self.assertEqual(cli.session_from_args(["--session-id=u1"]), ("u1", True))
-        self.assertEqual(cli.session_from_args(["-c"]), (None, True))
-        self.assertEqual(cli.session_from_args(["--resume", "abc", "--fork-session"]), (None, True))
+        self.assertEqual(sessions.session_from_args(["--model", "x"]), (None, False))
+        self.assertEqual(sessions.session_from_args(["--resume", "abc"]), ("abc", True))
+        self.assertEqual(sessions.session_from_args(["--session-id=u1"]), ("u1", True))
+        self.assertEqual(sessions.session_from_args(["-c"]), (None, True))
+        self.assertEqual(sessions.session_from_args(["--resume", "abc", "--fork-session"]), (None, True))
 
     def test_handoff_picks_among_recent_conversations(self):
         cfg = Config.load()
@@ -249,11 +249,11 @@ class CliTest(IsolatedHome):
             os.utime(d / f"{sid}.jsonl", (time.time() - 600 + i * 300,) * 2)
         style = ui.Style(False)
         with mock.patch("sys.stdin.isatty", return_value=False), redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cli.choose_session(cfg, ["/p"], style), "new")
+            self.assertEqual(sessions.choose_session(cfg, ["/p"], style), "new")
         self.assertIn("2 recent conversations", out.getvalue())
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="2"), \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cli.choose_session(cfg, ["/p"], style), "old")
+            self.assertEqual(sessions.choose_session(cfg, ["/p"], style), "old")
         self.assertIn("first task", out.getvalue())
 
     def test_handoff_moves_from_the_account_the_session_ran_on(self):
@@ -270,9 +270,9 @@ class CliTest(IsolatedHome):
                         cfg.get("work").env({}))
         statusline.main(json.dumps({"session_id": "s-work2", "workspace": {"current_dir": "/q"}}), cfg,
                         cfg.get("work").env({}))
-        cli.set_global(last_profile="work")  # the misleading hint the old code used
-        self.assertEqual(cli.session_profile(cfg, "s-hub").name, "default")
-        self.assertEqual(cli.session_profile(cfg, "s-work").name, "work", "older sessions are remembered too")
+        sessions.set_global(last_profile="work")  # the misleading hint the old code used
+        self.assertEqual(sessions.session_profile(cfg, "s-hub").name, "default")
+        self.assertEqual(sessions.session_profile(cfg, "s-work").name, "work", "older sessions are remembered too")
         args = cli.build_parser().parse_args(["handoff", "--session", "s-hub"])
         with patch_cas("run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()) as out:
             cli.cmd_handoff(args)
@@ -514,17 +514,17 @@ class CliTest(IsolatedHome):
         t = self.home / "proj" / "s1.jsonl"
         t.parent.mkdir(parents=True, exist_ok=True)
         t.write_text("{}\n")  # written just now: your own handover
-        self.assertTrue(cli.open_elsewhere(cfg, "s1", t), "no registry (older Claude Code): file time decides")
+        self.assertTrue(sessions.open_elsewhere(cfg, "s1", t), "no registry (older Claude Code): file time decides")
         reg = p.dir / "sessions"
         reg.mkdir(parents=True, exist_ok=True)
-        self.assertFalse(cli.open_elsewhere(cfg, "s1", t), "registry says nothing runs it")
+        self.assertFalse(sessions.open_elsewhere(cfg, "s1", t), "registry says nothing runs it")
         (reg / "999999999.json").write_text(json.dumps({"pid": 999999999, "sessionId": "s1"}))
-        self.assertFalse(cli.open_elsewhere(cfg, "s1", t), "a dead pid is a leftover")
+        self.assertFalse(sessions.open_elsewhere(cfg, "s1", t), "a dead pid is a leftover")
         (reg / "1.json").write_text(json.dumps({"pid": os.getppid(), "sessionId": "s1"}))
-        self.assertTrue(cli.open_elsewhere(cfg, "s1", t), "a live Claude Code holds it")
+        self.assertTrue(sessions.open_elsewhere(cfg, "s1", t), "a live Claude Code holds it")
         (reg / "1.json").write_text(json.dumps({"pid": os.getppid(), "sessionId": "s1",
                                                 "procStart": "Fri Dec  5 09:00:00 2025"}))
-        self.assertFalse(cli.open_elsewhere(cfg, "s1", t), "another program got the pid of one that is gone")
+        self.assertFalse(sessions.open_elsewhere(cfg, "s1", t), "another program got the pid of one that is gone")
 
     def test_statusline_warns_about_running_agents_near_the_limit(self):
         p = self.add_profile()
@@ -623,7 +623,7 @@ class CliTest(IsolatedHome):
         p = self.add_profile()
         usage.update_state("work", last_ping={"ts": 1})
         usage.update_state("default", last_ping={"ts": 2})
-        cli.set_global(last_profile="work")
+        sessions.set_global(last_profile="work")
         entries = planner.calendar_entries([360], [1])
         with mock.patch.object(launchd, "_launchctl", return_value=mock.Mock(returncode=0)), \
                 mock.patch.object(launchd, "supported", return_value=True):
@@ -639,7 +639,7 @@ class CliTest(IsolatedHome):
         self.assertEqual(cfg.get("gmail.com").email, "work@example.com")
         self.assertEqual(usage.load_state("gmail.com")["last_ping"], {"ts": 1})
         self.assertEqual(usage.load_state("example.com")["last_ping"], {"ts": 2})
-        self.assertEqual(cli.global_state()["last_profile"], "gmail.com")
+        self.assertEqual(sessions.global_state()["last_profile"], "gmail.com")
         self.assertEqual(list(launchd.installed()), ["gmail.com"])
         with open(launchd.plist_path("gmail.com"), "rb") as f:
             import plistlib
@@ -727,7 +727,7 @@ class CliTest(IsolatedHome):
         p = self.add_profile()
         # nothing run through cas yet: the hub, as before
         self.assertEqual(self.fake_exec("hi"), (["hi"], None, "default"))
-        cli.set_global(last_profile="work")
+        sessions.set_global(last_profile="work")
         self.assertEqual(self.fake_exec("-c"), (["-c"], str(p.config_dir), "work"))
         self.assertTrue((p.dir / "projects").is_symlink(), "the profile is prepared like `cas run` does")
         rc, out = run_cli("env")

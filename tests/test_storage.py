@@ -8,7 +8,7 @@ import threading
 import time
 from unittest import mock
 
-from cas import cli, current, resetlog, resets, statusline, usage
+from cas import cli, current, resetlog, resets, sessions, statusline, usage
 from cas.config import Config, Unreadable, config_path, state_dir
 
 from .helpers import IsolatedHome, patch_cas
@@ -102,7 +102,7 @@ class StateTest(IsolatedHome):
                    lambda i: usage.record_snapshot("default", self.snap(now + i)),
                    lambda i: resets.record("default", status),
                    lambda i: resetlog.note_use("acct-hub", i, i + 0.5),
-                   lambda i: cli.set_global(**{f"g{i}": i}),
+                   lambda i: sessions.set_global(**{f"g{i}": i}),
                    lambda i: current.set_current(cfg, cfg.hub(), now + i)]
         errors = []
 

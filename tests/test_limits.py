@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, picker, resets, transcripts, ui, usage
+from cas import cli, picker, resets, sessions, transcripts, ui, usage
 from cas.config import DEFAULT_SETTINGS, Config, Profile
 from cas.usage import Effective
 from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
@@ -66,7 +66,7 @@ class LimitBase(IsolatedHome):
         usage.change_state(name, put)
 
     def say_limit(self, session, text):
-        d = self.hub / "projects" / transcripts.sanitize(cli.cwd_candidates()[0])
+        d = self.hub / "projects" / transcripts.sanitize(sessions.cwd_candidates()[0])
         d.mkdir(parents=True, exist_ok=True)
         (d / f"{session}.jsonl").write_text(json.dumps(
             {"type": "assistant", "isApiErrorMessage": True, "message": {"content": text}}) + "\n")
