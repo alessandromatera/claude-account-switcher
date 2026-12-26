@@ -6,7 +6,7 @@ import time
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from cas import cli, launchd, resets, usage
+from cas import cli, install, launchd, resets, usage
 from cas.config import Config
 from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
 
@@ -171,7 +171,7 @@ class RunSubcommandTest(Base):
 
 class AccountsCommandTest(Base):
     def test_a_path_with_spaces_is_quoted(self):
-        cli.install_command(self.home / "my tools" / "bin" / "cas")
+        install.install_command(self.home / "my tools" / "bin" / "cas")
         text = (self.hub / "commands" / "accounts.md").read_text()
         quoted = f"'{self.home}/my tools/bin/cas' status"
         self.assertIn(f"!`{quoted} --plain`", text)
