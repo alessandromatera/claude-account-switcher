@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from cas import (__version__, background, claudecode, cli, config, current, launchd, limits, planner, resets, sessions,
-                 shared, statusline, transcripts, ui, usage)
+                 shared, shellhook, statusline, transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -178,7 +178,7 @@ class CliTest(IsolatedHome):
         self.assertIn("exit, then: cas init && source ~/.zshrc && claude -c", out)  # no shell function yet
         self.assertNotIn("next:", out)
 
-        (self.home / ".zshrc").write_text(cli.SHELL_BLOCK)
+        (self.home / ".zshrc").write_text(shellhook.SHELL_BLOCK)
         self.assertIn("then: source ~/.zshrc && claude -c", statusline.main("{}", cfg, {"SHELL": "/bin/zsh"}))
         # no message sent yet: nothing to continue
         fresh = json.dumps({"session_id": "s1", "transcript_path": str(self.home / "none.jsonl")})
@@ -753,26 +753,26 @@ class CliTest(IsolatedHome):
             rc, out = run_cli("init")
         self.assertEqual(rc, 0)
         text = zshrc.read_text()
-        self.assertTrue(text.startswith("export A=1\n\n" + cli.SHELL_BEGIN))
+        self.assertTrue(text.startswith("export A=1\n\n" + shellhook.SHELL_BEGIN))
         self.assertIn('command cas claude "$@"', text)
-        self.assertTrue(cli.shell_hook_installed())
+        self.assertTrue(shellhook.shell_hook_installed())
         # idempotent, and an outdated block is replaced in place
         zshrc.write_text(text.replace("command cas claude", "old") + "export B=2\n")
-        cli.install_shell_hook()
-        cli.install_shell_hook()
+        shellhook.install_shell_hook()
+        shellhook.install_shell_hook()
         self.assertEqual(zshrc.read_text(), text + "export B=2\n")
         # a dotfiles symlink keeps pointing at its target
         real = self.home / "dotfiles" / "bashrc"
         real.parent.mkdir()
         real.write_text("x\n")
         os.symlink(real, self.home / ".bashrc")
-        cli.install_shell_hook()
+        shellhook.install_shell_hook()
         self.assertTrue((self.home / ".bashrc").is_symlink())
-        self.assertIn(cli.SHELL_BEGIN, real.read_text())
+        self.assertIn(shellhook.SHELL_BEGIN, real.read_text())
         run_cli("uninstall")
         self.assertEqual(zshrc.read_text(), "export A=1\nexport B=2\n")
         self.assertEqual(real.read_text(), "x\n")
-        self.assertFalse(cli.shell_hook_installed())
+        self.assertFalse(shellhook.shell_hook_installed())
 
     def test_fresh_sessions_follow_the_account_chosen_on_another_machine(self):
         """Limits belong to the account: after a switch on one Mac, the other's fresh sessions follow."""

@@ -50,6 +50,7 @@ from . import keychain, picker, resets
 from .background import refresh_in_background
 from .config import Config, Profile
 from .current import active_profile
+from .shellhook import shell_hook_rc
 from .ui import left_color, when
 from .usage import (
     best_snapshot,
@@ -193,8 +194,6 @@ def started_outside(cfg: Config, p: Optional[Profile], env: Dict[str, str]) -> O
 
 def outside_fix(env: Dict[str, str], transcript: Any) -> str:
     """One command, run after exiting, that fixes this shell and reopens the conversation on cas's account."""
-    from .cli import shell_hook_rc
-
     rc = shell_hook_rc(env.get("SHELL"))
     if rc is not None:
         first = f"source ~/{rc.name}"
