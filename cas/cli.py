@@ -1611,8 +1611,11 @@ def rename_profile(cfg: Config, old: str, new: str) -> int:
     if new in cfg.profiles:
         return die(f"'{new}' is already a profile")
     moved = []
-    if launchd.supported() and launchd.rename(old, new):
-        moved.append("schedule")
+    try:
+        if launchd.supported() and launchd.rename(old, new):
+            moved.append("schedule")
+    except RuntimeError as e:
+        return die(f"'{old}' not renamed: {e}")
     cfg.rename(old, new)
     cfg.save()
     with state_lock():
@@ -1929,9 +1932,10 @@ def _schedule_from_args(cfg: Config, args: argparse.Namespace) -> Dict[str, Any]
         sch["first_reset_after_min"] = _minutes(args.first_reset_after)
     if args.min_useful is not None:
         sch["min_useful_min"] = _minutes(args.min_useful)
-    planner.parse_hhmm(sch["start"])
-    planner.parse_hhmm(sch["end"])
-    planner.parse_days(sch["days"])
+    try:
+        build_plan(cfg, sch)
+    except ValueError as e:
+        raise SystemExit(die(str(e)))
     return sch
 
 
@@ -2006,10 +2010,15 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     claude = find_claude(cfg)
     path_env = ":".join(dict.fromkeys([os.path.dirname(claude), os.path.dirname(python), str(home() / ".local/bin"),
                                        "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    rc = 0
     for name, anchors in pl.items():
         entries = planner.calendar_entries(anchors, days)
         if entries:
-            path = launchd.install(name, entries, python, str(SCRIPT), path_env)
+            try:
+                path = launchd.install(name, entries, python, str(SCRIPT), path_env)
+            except RuntimeError as e:
+                rc = die(f"{name} not scheduled: {e}")
+                continue
             print(f"✓ {name}: {len(entries)} pings/week → {path.name}")
     for name in set(launchd.installed()) - set(pl):
         launchd.remove(name)
@@ -2019,7 +2028,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         wake = planner.fmt_hhmm(first - 3)
         print(f"\nIf the Mac sleeps at {planner.fmt_hhmm(first)}, the ping runs when it wakes. To wake it on time "
               f"(needs admin, plugged in):\n  sudo pmset repeat wakeorpoweron MTWRFSU {wake}:00")
-    return 0
+    return rc
 
 
 # --------------------------------------------------------------------------- init / doctor

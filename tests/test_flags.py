@@ -81,3 +81,32 @@ class SessionFlagsTest(Base):
             acts = [a for a in sub.choices[cmd]._actions if a.option_strings]
             self.assertEqual(plain, {o for a in acts if a.nargs == 0 for o in a.option_strings})
             self.assertEqual(valued, {o for a in acts if a.nargs != 0 for o in a.option_strings})
+
+
+class ScheduleErrorsTest(Base):
+    def test_bad_times_and_days_are_normal_errors(self):
+        self.add_profile()
+        for cmd in (("plan",), ("schedule", "apply", "-y")):
+            for flag, value in (("--start", "25:00"), ("--start", "nine"), ("--end", "10:xx"), ("--days", "foo"),
+                                ("--days", "mon-")):
+                with mock.patch.object(launchd, "_launchctl", side_effect=AssertionError("must not schedule")):
+                    rc, _, err = run(*cmd, flag, value)
+                self.assertEqual(rc, 1, (cmd, flag, value))
+                self.assertIn(f"'{value}'", err)
+                self.assertNotIn("invalid literal", err)
+        self.assertNotEqual((Config.load().settings.get("schedule") or {}).get("start"), "25:00")
+
+    def test_launchd_refusal_is_a_normal_error(self):
+        self.add_profile()
+        no = mock.Mock(returncode=5, stderr="Input/output error", stdout="")
+        with mock.patch.object(launchd, "_launchctl", return_value=no), \
+                mock.patch.object(launchd, "supported", return_value=True), \
+                mock.patch.object(cli, "find_claude", return_value="/bin/echo"):
+            rc, out, err = run("schedule", "apply", "-y")
+            self.assertEqual(rc, 1)
+            self.assertIn("Input/output error", err)
+            self.assertIn("prime.work", err, "every account is tried")
+            self.assertNotIn("✓", out)
+            rc, _, err = run("rename", "work", "job")
+        self.assertEqual(rc, 1)
+        self.assertIn("Input/output error", err)

@@ -27,11 +27,11 @@ DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]  # launchd Weekday
 
 def parse_hhmm(s: str) -> int:
     s = s.strip()
-    if ":" in s:
-        h, m = s.split(":", 1)
-    else:
-        h, m = s, "0"
-    hh, mm = int(h), int(m)
+    h, _, m = s.partition(":")
+    try:
+        hh, mm = int(h), int(m or 0)
+    except ValueError:
+        hh = mm = -1
     if not (0 <= hh <= 24 and 0 <= mm < 60) or hh * 60 + mm > 1440:
         raise ValueError(f"bad time '{s}' (use HH:MM)")
     return hh * 60 + mm
@@ -57,9 +57,11 @@ def parse_days(spec) -> List[int]:
         items = [x for x in s.replace(" ", "").split(",") if x]
     out: List[int] = []
     for it in items:
-        it = it.lower()
-        if "-" in it:
-            a, b = (DAY_NAMES.index(x[:3]) for x in it.split("-", 1))
+        ends = [x[:3] for x in it.lower().split("-", 1)]
+        if not all(x in DAY_NAMES for x in ends):
+            raise ValueError(f"bad day '{it}' (use e.g. mon-fri, daily, weekends or mon,wed,fri)")
+        if len(ends) == 2:
+            a, b = (DAY_NAMES.index(x) for x in ends)
             d = a
             while True:
                 out.append(d)
@@ -67,7 +69,7 @@ def parse_days(spec) -> List[int]:
                     break
                 d = (d + 1) % 7
         else:
-            out.append(DAY_NAMES.index(it[:3]))
+            out.append(DAY_NAMES.index(ends[0]))
     return sorted(set(out))
 
 
