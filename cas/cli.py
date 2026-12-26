@@ -718,7 +718,8 @@ def resolve_target(cfg: Config, target: str, style: Style) -> Tuple[Optional[Pro
     if a.kind in ("switch", "start"):
         return a.profile, []
     if a.kind == "reset":
-        return a.profile, resets.limit_reset_arg(a.grant)
+        opening = use_reset(cfg, a, style)
+        return (None, []) if opening is None else (a.profile, opening)
     return None, []
 
 
@@ -921,18 +922,13 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
         if action.kind == "reset" and action.profile:
             target = action.profile.name
             reset_offered.append(target)
-            rs_now = resets.best_status(action.profile)
-            if rs_now is not None and rs_now.via_claude_code:
-                claude_args = carry_flags(claude_args) + (["--resume", session] if session else [])
-                pending = resets.limit_reset_arg(action.grant)
-                print(style.dim("Opening /limit-reset in Claude Code. Nothing is used until you confirm there "
-                                "(if no dialog appears, type /limit-reset)."))
-                agents_hint(cut, style)
-            elif use_reset_on_web(action.profile, cfg.settings, style):
-                claude_args = carry_flags(claude_args) + (["--resume", session] if session else ["--continue"])
-                pending = agents_prompt(cut, target, style)
-            else:
+            opening = use_reset(cfg, action, style, cut)
+            if opening is None:
                 return rc
+            # /limit-reset needs no conversation: without one to resume, open a new one
+            fresh = not session and opening[:1] and opening[0].startswith("/limit-reset")
+            claude_args = carry_flags(claude_args) + ([] if fresh else resume)
+            pending = opening
             limited.pop(target, None)  # it may have room again after the reset
             continue
         return rc
@@ -945,6 +941,23 @@ def agents_hint(cut: Sequence[agents.Agent], style: Style) -> None:
         print(style.dim(f"{n} agent{'s' if n != 1 else ''} stopped before finishing "
                         f"({', '.join(a.name() for a in cut)}). After the reset, ask Claude to continue "
                         f"{'them' if n != 1 else 'it'} with SendMessage."))
+
+
+def use_reset(cfg: Config, action: Action, style: Style, cut: Sequence[agents.Agent] = ()) -> Optional[List[str]]:
+    """Use the limit reset chosen in the menu, where the menu said it would happen.
+
+    Returns the message Claude Code should open with: /limit-reset, which asks you to confirm, or, after
+    a reset on claude.ai, the one that continues the `cut` agents (if any). None when nothing was used."""
+    p = action.profile
+    rs = resets.best_status(p)
+    if rs is not None and rs.via_claude_code:
+        print(style.dim("Opening /limit-reset in Claude Code. Nothing is used until you confirm there "
+                        "(if no dialog appears, type /limit-reset)."))
+        agents_hint(cut, style)
+        return resets.limit_reset_arg(action.grant)
+    if use_reset_on_web(p, cfg.settings, style):
+        return agents_prompt(cut, p.name, style)
+    return None
 
 
 def use_reset_on_web(p: Profile, settings: Dict[str, Any], style: Style) -> bool:
@@ -1125,9 +1138,10 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         else:
             a = decide(cfg, rows, style, src, "ask")
             if a.kind == "reset" and a.profile:
-                agents_hint(cut, style)
-                return run_loop(cfg, a.profile.name, ["--resume", session] + resets.limit_reset_arg(a.grant),
-                                "ask", style)
+                opening = use_reset(cfg, a, style, cut)
+                if opening is None:
+                    return 0
+                return run_loop(cfg, a.profile.name, ["--resume", session], "ask", style, prompt=opening)
             if a.kind not in ("switch", "start") or not a.profile:
                 return 0
             target = a.profile.name

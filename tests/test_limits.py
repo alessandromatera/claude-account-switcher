@@ -1,5 +1,6 @@
 """At the limit: which account to go on with, for how long to avoid one, and how a reset gets used."""
 
+import argparse
 import io
 import json
 import time
@@ -164,3 +165,61 @@ class OpenAndWaitTest(LimitBase):
         self.assertIn("default reached its weekly limit", out)
         self.assertIn(f"stop here and wait for {cli.when(self.now + 2 * DAY)}", out)
         self.assertNotIn("use 5-hour reset", out, "it wouldn't clear the weekly limit")
+
+
+class UseResetTest(LimitBase):
+    """A chosen reset is used where the menu says: claude.ai, or /limit-reset if Claude Code has it."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.config()
+        p = mock.patch.object(Config, "load", return_value=self.cfg)
+        p.start()
+        self.addCleanup(p.stop)
+        self.reading("default", 95, 4 * HOUR)
+        resets.set_manual(self.cfg.hub(), 2, "full")
+        self.say_limit("s1", "hello")
+        self.web = mock.patch.object(cli, "use_reset_on_web", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def claude_has_limit_reset(self):
+        data = self.read_json(self.hub_json)
+        data["cachedGrowthBookFeatures"] = {"tengu_cedar_ember": {"enabled": True}}
+        self.write_json(self.hub_json, data)
+
+    def resolve(self):
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
+                redirect_stdout(io.StringIO()):
+            p, args = cli.resolve_target(self.cfg, "auto", cli.Style(False))
+        return p and p.name, args
+
+    def handoff(self, *claude_args, yes=False):
+        """The run_loop call `cas handoff` ends in: (account, claude args, mode, prompt), or None."""
+        ns = argparse.Namespace(session="s1", profile=None, yes=yes, no_agents=True, claude_args=list(claude_args))
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
+                mock.patch.object(cli, "open_elsewhere", return_value=False), \
+                mock.patch.object(cli, "session_profile", return_value=self.cfg.hub()), \
+                mock.patch.object(cli, "run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.cmd_handoff(ns), 0)
+        if not rl.called:
+            return None
+        a = rl.call_args
+        return a[0][1], a[0][2] + list(a[1].get("prompt", ())), a[0][3]
+
+    def test_starting_uses_a_web_only_reset_on_claude_ai(self):
+        self.assertEqual(self.resolve(), ("default", []))
+        self.web.assert_called_once()
+        self.web.return_value = False
+        self.assertEqual(self.resolve(), (None, []), "nothing used: don't start on an account at its limit")
+
+    def test_handoff_uses_a_web_only_reset_on_claude_ai(self):
+        self.assertEqual(self.handoff(), ("default", ["--resume", "s1"], "ask"))
+        self.web.assert_called_once()
+        self.web.return_value = False
+        self.assertIsNone(self.handoff())
+
+    def test_limit_reset_in_claude_code_where_it_exists(self):
+        self.claude_has_limit_reset()
+        self.assertEqual(self.resolve(), ("default", ["/limit-reset full"]))
+        self.assertEqual(self.handoff(), ("default", ["--resume", "s1", "/limit-reset full"], "ask"))
+        self.web.assert_not_called()
