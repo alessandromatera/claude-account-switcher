@@ -599,10 +599,10 @@ def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile
         need = limits[r.profile.name].window
         grants = [g for g in r.resets.usable(now) if not g.clears or need in g.clears]
         if grants:
-            reset_opt = (r, grants[0])
+            reset_opt, reset_unsure = (r, grants[0]), False
             break
         if r.resets.count(now) is None and r.resets.has_any(now):
-            reset_opt = (r, None)
+            reset_opt, reset_unsure = (r, None), False
             break
         if r.resets.maybe(now) and reset_opt is None:
             reset_opt, reset_unsure = (r, None), True

@@ -231,3 +231,19 @@ class UseResetTest(LimitBase):
         self.assertEqual(self.handoff("--model", "opus", "go on"),
                          ("default", ["--resume", "s1", "--model", "opus", "/limit-reset full"], "ask"),
                          "claude opens on one message: /limit-reset")
+
+
+class KnownResetTest(LimitBase):
+    def test_a_known_reset_beats_one_cas_cannot_see(self):
+        """After an account with unknown resets, a known one was only offered as "check for a limit reset"."""
+        self.add_profile()
+        cfg = self.config()
+        self.reading("default", 100, 4 * HOUR)
+        self.reading("work", 100, 3 * HOUR)
+        resets.record("default", resets.parse_status({"eligible": False, "ineligible_reason": "surface"}, self.now))
+        resets.set_manual(cfg.get("work"), 2, "full")
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
+                redirect_stdout(io.StringIO()) as out:
+            a = cli.decide(cfg, cli.gather(cfg), cli.Style(False), None, "ask")
+        self.assertIn("use full reset on work, 2 left", out.getvalue())
+        self.assertEqual((a.kind, a.profile.name), ("reset", "work"))
