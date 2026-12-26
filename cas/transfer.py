@@ -34,14 +34,11 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import cas_home, copy_atomic, home, hub_dir, new_backup, read_json, write_json_atomic
+from .transcripts import read_entries, project_dir, sanitize
 
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 TOPS = ("conversation.jsonl", "conversation", "file-history", "todos")  # what an archive may hold
 REWRITE_SUFFIXES = (".jsonl", ".json")  # in conversation*/ and todos/: files that hold paths
-
-
-def sanitize(path: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "-", path)
 
 
 def handoffs_dir(settings: Dict[str, Any]) -> Optional[Path]:
@@ -61,29 +58,10 @@ def _sha(path: Path) -> str:
 
 # --------------------------------------------------------------------------- reading a transcript
 
-def _entries(path: Path, tail: Optional[int] = None) -> List[Dict[str, Any]]:
-    with open(path, "rb") as fh:
-        end = fh.seek(0, 2)
-        fh.seek(0 if tail is None else max(0, end - tail))
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    if tail is not None and end > tail:
-        lines = lines[1:]  # starts mid-line
-    out = []
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
-
-
 def transcript_cwd(path: Path) -> Optional[str]:
     """The folder the conversation last ran in, as Claude Code recorded it."""
     for tail in (256 * 1024, None):
-        entries = _entries(path, tail)
-        for obj in reversed(entries):
+        for obj in reversed(read_entries(path, tail)):
             if isinstance(obj.get("cwd"), str) and obj["cwd"].startswith("/"):
                 return obj["cwd"]
         if tail is None or path.stat().st_size <= tail:
@@ -351,7 +329,7 @@ def unpack(settings: Dict[str, Any], pkg: Package, cwd: str) -> Tuple[Path, List
         raise ValueError(problem)
     session = pkg.session
     here = os.path.realpath(cwd)
-    project = hub_dir() / "projects" / sanitize(here)
+    project = project_dir(here)
     dest = project / f"{session}.jsonl"
     # The project folder, its key in Claude Code's paths (…/projects/-Users-alice-code-X/memory), then home.
     pairs: List[Tuple[str, str]] = []

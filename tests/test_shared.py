@@ -9,7 +9,7 @@ from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from cas import cli, shared
+from cas import cli, shared, transcripts
 
 
 class TwoMachines(unittest.TestCase):
@@ -44,7 +44,7 @@ class TwoMachines(unittest.TestCase):
 
     def mem(self, name, project="Projects/X"):
         h = self.homes[name]
-        key = shared.sanitize(str(h / "code" / project))
+        key = transcripts.sanitize(str(h / "code" / project))
         d = h / ".claude" / "projects" / key / "memory"
         d.mkdir(parents=True, exist_ok=True)
         return d
@@ -283,7 +283,7 @@ class TwoMachines(unittest.TestCase):
         (self.mem("laptop", "Projects/OnlyHere") / "MEMORY.md").write_text("- x\n")
         self.sync("laptop")
         self.sync("desktop")
-        key = shared.sanitize(str(self.homes["desktop"] / "code" / "Projects/OnlyHere"))
+        key = transcripts.sanitize(str(self.homes["desktop"] / "code" / "Projects/OnlyHere"))
         self.assertTrue((self.homes["desktop"] / ".claude" / "projects" / key / "memory" / "MEMORY.md").exists())
 
     def test_projects_outside_the_root_and_synced_skills_stay_local(self):

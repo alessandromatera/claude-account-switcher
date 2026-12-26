@@ -50,6 +50,7 @@ from .config import (
     write_text_atomic,
 )
 from .current import get_current, set_current
+from .transcripts import read_entries, project_dir
 from .usage import (
     FIVE_HOURS,
     Effective,
@@ -61,6 +62,7 @@ from .usage import (
     extra_summary,
     live_due,
     load_state,
+    parse_time,
     record_snapshot,
     refresh,
     update_state,
@@ -232,10 +234,6 @@ def cwd_candidates() -> List[str]:
     return out
 
 
-def sanitize(path: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "-", path)
-
-
 def latest_session(cfg: Config, cwds: Sequence[str], since: Optional[float] = None) -> Optional[str]:
     cands: List[Tuple[float, str]] = []
     for p in cfg.profile_list():
@@ -243,7 +241,7 @@ def latest_session(cfg: Config, cwds: Sequence[str], since: Optional[float] = No
         if last.get("id") and last.get("cwd") in cwds and (since is None or float(last.get("ts", 0)) >= since):
             cands.append((float(last.get("ts", 0)), last["id"]))
     for cwd in cwds:
-        d = hub_dir() / "projects" / sanitize(cwd)
+        d = project_dir(cwd)
         if d.is_dir():
             for f in d.glob("*.jsonl"):
                 try:
@@ -325,7 +323,7 @@ def sessions_here(cwds: Sequence[str], within_s: float = 86400) -> List[Tuple[fl
     """(last activity, id, transcript) of this directory's conversations, newest first."""
     now, seen, out = time.time(), set(), []
     for cwd in cwds:
-        d = hub_dir() / "projects" / sanitize(cwd)
+        d = project_dir(cwd)
         if not d.is_dir():
             continue
         for f in d.glob("*.jsonl"):
@@ -371,24 +369,14 @@ def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: fl
     if not session:
         return None
     found = transcript_path(session)
-    for f in ([found] if found else [hub_dir() / "projects" / sanitize(c) / f"{session}.jsonl" for c in cwds]):
+    for f in ([found] if found else [project_dir(c) / f"{session}.jsonl" for c in cwds]):
         if not f.exists():
             continue
         try:
-            with open(f, "rb") as fh:
-                fh.seek(max(0, f.stat().st_size - 256 * 1024))
-                tail = fh.read().decode("utf-8", "replace").splitlines()[-80:]
+            last = read_entries(f, 256 * 1024)[-80:]
         except OSError:
             return None
-        from .usage import parse_time
-
-        for line in reversed(tail):
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(obj, dict):
-                continue
+        for obj in reversed(last):
             ts = parse_time(obj.get("timestamp"))
             if ts is not None and ts < since:
                 continue
@@ -1387,7 +1375,7 @@ def cmd_receive(args: argparse.Namespace) -> int:
         print(style.dim(f"→ in {short_path(where)}"))
     if pkg.manifest.get("open"):
         print(style.dim(f"  (sent from inside its session: anything done after that stays on {pkg.host})"))
-    mine = hub_dir() / "projects" / sanitize(os.path.realpath(str(where))) / f"{pkg.session}.jsonl"
+    mine = project_dir(os.path.realpath(str(where))) / f"{pkg.session}.jsonl"
     if mine.exists() and open_elsewhere(cfg, pkg.session, mine) and not confirm(
             f"This machine's copy of {pkg.session[:8]} looks open here; if it is, both would "
             "write to it. Replace it anyway (the current one goes to a backup)?", default=False):

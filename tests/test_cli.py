@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import __version__, cli, current, launchd, planner, resets, shared, statusline, usage
+from cas import __version__, cli, current, launchd, planner, resets, shared, statusline, transcripts, usage
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, write_agent
 
@@ -191,7 +191,7 @@ class CliTest(IsolatedHome):
 
     def test_latest_session_and_carry_flags(self):
         cfg = Config.load()
-        d = self.hub / "projects" / cli.sanitize("/my/proj")
+        d = self.hub / "projects" / transcripts.sanitize("/my/proj")
         d.mkdir(parents=True)
         (d / "old.jsonl").write_text("{}")
         os.utime(d / "old.jsonl", (time.time() - 100, time.time() - 100))
@@ -204,7 +204,7 @@ class CliTest(IsolatedHome):
                          ["--model", "opus", "--add-dir", "a", "b", "--dangerously-skip-permissions"])
 
     def test_transcript_limit_detection_ignores_conversation_text(self):
-        d = self.hub / "projects" / cli.sanitize("/p")
+        d = self.hub / "projects" / transcripts.sanitize("/p")
         d.mkdir(parents=True)
         lines = [
             {"type": "user", "message": {"content": "what happens when I hit your session limit?"}},
@@ -222,7 +222,7 @@ class CliTest(IsolatedHome):
 
     def test_a_limit_the_session_recovered_from_is_not_a_limit(self):
         """You waited for the reset (or changed model) in the same session, went on and then exited."""
-        d = self.hub / "projects" / cli.sanitize("/p")
+        d = self.hub / "projects" / transcripts.sanitize("/p")
         d.mkdir(parents=True)
         limit = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
                  "message": {"content": "You've hit your session limit"}}
@@ -241,7 +241,7 @@ class CliTest(IsolatedHome):
 
     def test_handoff_picks_among_recent_conversations(self):
         cfg = Config.load()
-        d = self.hub / "projects" / cli.sanitize("/p")
+        d = self.hub / "projects" / transcripts.sanitize("/p")
         d.mkdir(parents=True)
         for i, (sid, text) in enumerate([("old", "first task"), ("new", "second task")]):
             (d / f"{sid}.jsonl").write_text(json.dumps({"type": "user", "message": {"content": text}}) + "\n")
@@ -413,7 +413,7 @@ class CliTest(IsolatedHome):
         fake.chmod(0o755)
         cwd = os.getcwd()
         os.environ.update(FAKE_LOG=str(log), PWD=str(proj),
-                          FAKE_PROJECTS=str(self.hub / "projects" / cli.sanitize(os.path.realpath(proj))))
+                          FAKE_PROJECTS=str(self.hub / "projects" / transcripts.sanitize(os.path.realpath(proj))))
         if agent:
             os.environ["FAKE_AGENT"] = "1"
         answers = list(answers or [])
@@ -475,7 +475,7 @@ class CliTest(IsolatedHome):
         usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(8, now + 7200),
                                                       usage.Window(30, now + 86400), "acct-work"))
         statusline.main(json.dumps({"session_id": "s1", "workspace": {"current_dir": "/p"}}), cfg, {})
-        t = self.hub / "projects" / cli.sanitize("/p") / "s1.jsonl"
+        t = self.hub / "projects" / transcripts.sanitize("/p") / "s1.jsonl"
         t.parent.mkdir(parents=True)
         t.write_text(json.dumps({"type": "user", "timestamp": "2026-01-01T09:00:00Z",
                                  "message": {"content": "go"}}) + "\n")
@@ -820,7 +820,7 @@ class CliTest(IsolatedHome):
         proj.mkdir()
         here = os.path.realpath(proj)
         sid = "7d1e9b2c-2222-4c2b-9d7e-0123456789ab"
-        t = self.hub / "projects" / cli.sanitize(here) / f"{sid}.jsonl"
+        t = self.hub / "projects" / transcripts.sanitize(here) / f"{sid}.jsonl"
         t.parent.mkdir(parents=True)
         t.write_text(json.dumps({"type": "user", "cwd": here, "timestamp": "2026-11-25T09:00:00Z",
                                  "message": {"content": "port the parser"}}) + "\n")

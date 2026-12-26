@@ -46,6 +46,7 @@ from .config import (
     write_text_atomic,
 )
 from .hub import forget_if_wiped
+from .transcripts import sanitize
 
 SKIP_NAMES = {".DS_Store", "Icon\r", ".dropbox", ".dropbox.attr"}  # Finder and sync-client metadata
 SKIP_DIRS = {"__pycache__", "node_modules", ".git", ".venv"}
@@ -54,10 +55,6 @@ SKILLS_EXCLUDE = {"synced"}  # managed by Claude Code per account
 
 def host() -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "-", socket.gethostname().split(".")[0]) or "host"
-
-
-def sanitize(path: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "-", path)
 
 
 def base_root() -> Path:

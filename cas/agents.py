@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .transcripts import read_entries
 from .usage import parse_time
 
 LIMIT_RE = re.compile(
@@ -56,33 +57,15 @@ def limit_window(obj: Dict[str, Any]) -> str:
     return "seven_day" if WEEKLY_RE.search(text) else "five_hour"
 
 
-def _tail(path: Path, size: int) -> List[Dict[str, Any]]:
-    with open(path, "rb") as fh:
-        end = fh.seek(0, 2)
-        fh.seek(max(0, end - size))
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    if end > size:
-        lines = lines[1:]  # starts mid-line
-    out = []
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
-
-
 def last_message(path: Path) -> Optional[Dict[str, Any]]:
     """The last user or assistant entry of a transcript."""
     for size in (64 * 1024, 1024 * 1024):
         try:
-            entries = _tail(path, size)
+            found = read_entries(path, size)
             whole = path.stat().st_size <= size
         except OSError:
             return None
-        for obj in reversed(entries):
+        for obj in reversed(found):
             if obj.get("type") in ("user", "assistant"):
                 return obj
         if whole:
