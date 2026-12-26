@@ -33,6 +33,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
+from . import hub
 from .config import cas_home, copy_atomic, home, hub_dir, read_json, write_json_atomic, write_text_atomic
 
 SKIP_NAMES = {".DS_Store", "Icon\r", ".dropbox", ".dropbox.attr"}  # Finder and sync-client metadata
@@ -328,6 +329,7 @@ def sync(settings: Dict, quick: bool = False, only_key: Optional[str] = None, wa
     with _lock(wait) as got:
         if not got:
             return ["another sync is running; skipped"]
+        actions += hub.check()
         store.mkdir(parents=True, exist_ok=True)
         check_store_identity(store, actions)
         base = base_root()
@@ -353,14 +355,14 @@ def backup(settings: Dict) -> Path:
     """tar.gz of everything sharing touches on this machine, taken before the first share."""
     dst = cas_home() / "backups" / f"before-share-{host()}-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
     dst.parent.mkdir(parents=True, exist_ok=True)
-    hub = hub_dir()
+    claude = hub_dir()
     with tarfile.open(dst, "w:gz") as tar:
         for name in ("CLAUDE.md", "agents", "commands", "skills"):
-            p = hub / name
+            p = claude / name
             if p.exists():
                 tar.add(str(p), arcname=name,
                         filter=lambda ti: None if "/synced" in ti.name or ti.name.endswith("/synced") else ti)
-        projects = hub / "projects"
+        projects = claude / "projects"
         if projects.is_dir():
             for d in projects.iterdir():
                 if (d / "memory").is_dir():

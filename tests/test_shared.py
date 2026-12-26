@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -107,7 +108,6 @@ class TwoMachines(unittest.TestCase):
         return a, self.mem("desktop")
 
     def test_new_or_emptied_shared_folder_never_deletes_local_memory(self):
-        import shutil
         a, b = self._seed()
         # pointed at a different (empty) folder
         self.settings["shared_store"] = str(self.store.parent / "other-store")
@@ -131,6 +131,44 @@ class TwoMachines(unittest.TestCase):
         self.assertTrue(any("vanished" in x for x in acts), acts)
         self.assertEqual(len(list(a.glob("m*.md"))), 8)
         self.assertEqual(len(list(shared_dir.glob("m*.md"))), 8, "pushed back")
+
+    def test_a_wiped_claude_folder_never_deletes_from_the_shared_folder(self):
+        def restart(h):  # Claude Code starts again on an empty ~/.claude
+            (h / "projects" / "-new-project").mkdir(parents=True)
+            (h / "projects" / "-new-project" / "x.jsonl").write_text("{}")
+            (h / "settings.json").write_text("{}")
+
+        for name, after in (("gone", lambda h: None), ("empty", lambda h: h.mkdir()), ("restarted", restart)):
+            with self.subTest(name):
+                a, h = self.mem("laptop"), self.homes["laptop"] / ".claude"
+                (a / "MEMORY.md").write_text("- fact\n")
+                (h / "CLAUDE.md").write_text("# me\n")
+                for d in ("agents", "commands"):
+                    (h / d).mkdir(exist_ok=True)
+                    (h / d / "mine.md").write_text(d)
+                self.sync("laptop")
+                shutil.rmtree(h)
+                after(h)
+                acts = self.sync("laptop")
+                self.assertTrue(any("wiped or replaced" in x for x in acts), acts)
+                self.assertEqual((self.store / "user" / "CLAUDE.md").read_text(), "# me\n")
+                self.assertEqual((h / "CLAUDE.md").read_text(), "# me\n", "restored here")
+                self.assertEqual((h / "agents" / "mine.md").read_text(), "agents")
+                self.assertEqual((a / "MEMORY.md").read_text(), "- fact\n")
+                self.assertEqual(self.sync("laptop"), [], "and back to normal")
+
+    def test_deleting_a_few_things_is_not_a_wiped_claude_folder(self):
+        h = self.homes["laptop"] / ".claude"
+        (self.mem("laptop") / "MEMORY.md").write_text("- fact\n")
+        (h / "agents").mkdir()
+        for f in ("CLAUDE.md", "settings.json", "agents/one.md"):
+            (h / f).write_text("x")
+        self.sync("laptop")
+        (h / "CLAUDE.md").unlink()
+        (h / "agents" / "one.md").unlink()
+        self.sync("laptop")
+        self.assertFalse((self.store / "user" / "CLAUDE.md").exists())
+        self.assertFalse((self.store / "agents" / "one.md").exists())
 
     def test_icloud_placeholders_are_skipped(self):
         a, _ = self._seed(2)
