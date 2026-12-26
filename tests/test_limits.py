@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, picker, resets, sessions, transcripts, ui, usage
+from cas import cli, limits, picker, resets, sessions, transcripts, ui, usage
 from cas.config import DEFAULT_SETTINGS, Config, Profile
 from cas.usage import Effective
 from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
@@ -259,7 +259,7 @@ class KnownResetTest(LimitBase):
         resets.set_manual(cfg.get("work"), 2, "full")
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                 redirect_stdout(io.StringIO()) as out:
-            a = cli.decide(cfg, cli.gather(cfg), ui.Style(False), None, "ask")
+            a = limits.decide(cfg, limits.gather(cfg), ui.Style(False), None, "ask")
         self.assertIn("use full reset on work, 2 left", out.getvalue())
         self.assertEqual((a.kind, a.profile.name), ("reset", "work"))
 
@@ -277,12 +277,12 @@ class LimitMenuTest(unittest.TestCase):
             rs = resets.ResetStatus(n, "flags", feature=True)
         elif grant:
             rs.grants = [resets.Grant("g", "session", left=1, clears=["five_hour"], ends_at=n + grant)]
-        return cli.Row(Profile(name, **profile), None, eff, rs, None)
+        return limits.Row(Profile(name, **profile), None, eff, rs, None)
 
     def menu(self, rows, current=None, **kw):
         cur = next((r.profile for r in rows if r.profile.name == current), None)
         with mock.patch.object(Profile, "logged_in", lambda self: self.label != "logged out"):
-            m = cli.limit_menu(rows, dict(DEFAULT_SETTINGS), cur, self.NOW, **kw)
+            m = limits.limit_menu(rows, dict(DEFAULT_SETTINGS), cur, self.NOW, **kw)
         return [a.kind + (f" {a.profile.name}" if a.profile else "") for a, _ in m.options], m.recommended, m
 
     def test_options_and_recommendation(self):

@@ -11,8 +11,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import (__version__, background, claudecode, cli, config, current, launchd, planner, resets, sessions, shared,
-                 statusline, transcripts, ui, usage)
+from cas import (__version__, background, claudecode, cli, config, current, launchd, limits, planner, resets, sessions,
+                 shared, statusline, transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -311,29 +311,29 @@ class CliTest(IsolatedHome):
                                                       usage.Window(30, now + 86400), "acct-work"))
         resets.record("default", resets.parse_status({"eligible": True, "grants": [
             {"id": "g1", "resets_left": 1, "clears": ["five_hour"], "type": "session"}]}, now))
-        rows = cli.gather(cfg, live=False)
+        rows = limits.gather(cfg, live=False)
         style = ui.Style(False)
         # non-interactive: never uses a reset on its own
         with mock.patch("sys.stdin.isatty", return_value=False), redirect_stdout(io.StringIO()) as buf:
-            a = cli.decide(cfg, rows, style, cfg.hub(), "auto")
+            a = limits.decide(cfg, rows, style, cfg.hub(), "auto")
         self.assertEqual(a.kind, "wait")
         self.assertIn("/limit-reset", buf.getvalue())
         self.assertIn("What's left", buf.getvalue())
         # interactive: reset is recommended (no other account, 2h wait) and needs an explicit choice
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                 redirect_stdout(io.StringIO()) as buf:
-            a = cli.decide(cfg, rows, style, cfg.hub(), "ask")
+            a = limits.decide(cfg, rows, style, cfg.hub(), "ask")
         self.assertEqual((a.kind, a.grant.id), ("reset", "g1"))
         self.assertIn("(recommended)", buf.getvalue())
         # [2] opens Claude Code on the account that frees up first (work, in 1h; default needs 2h) and waits there
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="2"), \
                 redirect_stdout(io.StringIO()) as buf:
-            a = cli.decide(cfg, rows, style, cfg.hub(), "ask")
+            a = limits.decide(cfg, rows, style, cfg.hub(), "ask")
         self.assertEqual((a.kind, a.profile.name), ("start", "work"))
         self.assertIn("open Claude Code on work anyway and wait for", buf.getvalue())
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="3"), \
                 redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.decide(cfg, rows, style, cfg.hub(), "ask").kind, "wait")
+            self.assertEqual(limits.decide(cfg, rows, style, cfg.hub(), "ask").kind, "wait")
 
     def test_decide_unknown_resets_offers_a_check_but_recommends_opening_and_waiting(self):
         cfg = Config.load()
@@ -341,15 +341,15 @@ class CliTest(IsolatedHome):
         usage.record_snapshot("default", usage.Snapshot(now, "live", usage.Window(100, now + 7200),
                                                          usage.Window(30, now + 86400), "acct-hub"))
         resets.record("default", resets.parse_status({"eligible": False, "ineligible_reason": "surface"}, now))
-        rows = cli.gather(cfg, live=False)
+        rows = limits.gather(cfg, live=False)
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                 redirect_stdout(io.StringIO()) as buf:
-            a = cli.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
+            a = limits.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
         self.assertEqual((a.kind, a.profile.name), ("start", "default"))
         self.assertIn("check for a limit reset on default", buf.getvalue())
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
                 redirect_stdout(io.StringIO()):
-            a = cli.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
+            a = limits.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
         self.assertEqual((a.kind, a.grant), ("reset", None))
 
     def test_decide_at_every_limit_opens_claude_on_the_account_that_frees_up_first(self):
@@ -360,11 +360,11 @@ class CliTest(IsolatedHome):
                                                          usage.Window(30, now + 86400), "acct-hub"))
         usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(100, now + 1800),
                                                       usage.Window(30, now + 86400), "acct-work"))
-        rows = cli.gather(cfg, live=False)
+        rows = limits.gather(cfg, live=False)
         for running in (cfg.hub(), None):  # a conversation at its limit, or a fresh start
             with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                     redirect_stdout(io.StringIO()) as buf:
-                a = cli.decide(cfg, rows, ui.Style(False), running, "ask")
+                a = limits.decide(cfg, rows, ui.Style(False), running, "ask")
             self.assertEqual((a.kind, a.profile.name), ("start", "work"), buf.getvalue())
             self.assertIn("open Claude Code on work anyway and wait for", buf.getvalue())
             self.assertIn("(recommended)", buf.getvalue())
@@ -377,10 +377,10 @@ class CliTest(IsolatedHome):
                                                          usage.Window(30, now + 86400), "acct-hub"))
         resets.record("default", resets.parse_status({"eligible": True, "grants": [
             {"id": "g1", "resets_left": 1, "clears": ["five_hour"]}]}, now))
-        rows = cli.gather(cfg, live=False)
+        rows = limits.gather(cfg, live=False)
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                 redirect_stdout(io.StringIO()):
-            a = cli.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
+            a = limits.decide(cfg, rows, ui.Style(False), cfg.hub(), "ask")
         self.assertEqual((a.kind, a.profile.name), ("switch", "work"))
 
     def fake_run(self, cfg, mode, answers=None, agent=False):
