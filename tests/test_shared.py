@@ -9,7 +9,7 @@ from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from cas import cli, keychain, shared, transcripts
+from cas import cli, keychain, shared, syncing, transcripts
 from cas.config import Config, Profile
 
 
@@ -423,14 +423,14 @@ class TwoMachines(unittest.TestCase):
         with self.on("laptop") as h:
             settings = h / ".claude" / "settings.json"
             settings.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}))
-            self.assertIn("installed", cli.set_share_hooks(True))
+            self.assertIn("installed", syncing.set_share_hooks(True))
             data = json.loads(settings.read_text())
             self.assertEqual(len(data["hooks"]["Stop"]), 2)
             self.assertIn("sync --hook --quick", data["hooks"]["Stop"][1]["hooks"][0]["command"])
             self.assertIn("SessionStart", data["hooks"])
-            self.assertTrue(cli.share_hooks_installed())
-            self.assertIn("already", cli.set_share_hooks(True))
-            cli.set_share_hooks(False)
+            self.assertTrue(syncing.share_hooks_installed())
+            self.assertIn("already", syncing.set_share_hooks(True))
+            syncing.set_share_hooks(False)
             data = json.loads(settings.read_text())
             self.assertEqual(data["hooks"], {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]})
 
@@ -438,7 +438,7 @@ class TwoMachines(unittest.TestCase):
             (self.mem("laptop") / "MEMORY.md").write_text("z")
             with mock.patch("sys.stdin", io.StringIO(json.dumps({"transcript_path": "/x/y.jsonl", "cwd": "/"}))), \
                     redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(cli.hook_sync(cfg, quick=False), 0)
+                self.assertEqual(syncing.hook_sync(cfg, quick=False), 0)
             self.assertEqual(out.getvalue(), "", "SessionStart output would be injected into the conversation")
             self.assertTrue((self.store / "memory" / "Projects-X" / "MEMORY.md").exists())
 
