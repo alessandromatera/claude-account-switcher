@@ -277,28 +277,53 @@ def sync_all(profiles: List[Profile]) -> List[str]:
 
 # --------------------------------------------------------------------------- .claude.json
 
+def _mcp_digests(servers: Dict[str, Any]) -> Dict[str, str]:
+    """What cas copied, to recognise it later. Not the servers themselves: their env can hold secrets."""
+    return {n: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest() for n, v in servers.items()}
+
+
 def sync_mcp(profile: Profile) -> Optional[str]:
-    """Copy user-scope MCP servers from ~/.claude.json into the profile (one way)."""
+    """Copy user-scope MCP servers from ~/.claude.json into the profile (one way), and remove those
+    cas had copied that aren't there any more. Servers added or edited in the profile stay."""
     if profile.is_hub:
         return None
-    hub_servers = (read_json(hub_json(), {}) or {}).get("mcpServers") or {}
-    if not isinstance(hub_servers, dict) or not hub_servers:
-        return None
     try:
-        data = read_json_strict(profile.global_json)
+        hub_data, data = read_json_strict(hub_json()), read_json_strict(profile.global_json)
     except Unreadable:
         return None  # never rewrite a config we could not parse: it holds the login
-    if data is None or not isinstance(data, dict):
-        return None  # profile not initialised yet; seed_profile_json handles it
-    cur = data.get("mcpServers") or {}
-    merged = dict(cur)
-    merged.update(hub_servers)
+    # Claude Code leaves "mcpServers": {} after the last one is removed; without the key, the file is
+    # missing or new, which doesn't mean that they were removed.
+    servers = hub_data.get("mcpServers") if isinstance(hub_data, dict) else None
+    if not isinstance(servers, dict) or not isinstance(data, dict):
+        return None  # or the profile isn't initialised yet; seed_profile_json handles it
+    cur = data.get("mcpServers")
+    cur = cur if isinstance(cur, dict) else {}
+    base_f = _base_path(profile, "mcp.json")
+    base = read_json(base_f, {})
+    base = base if isinstance(base, dict) else {}
+    digests = _mcp_digests(cur)
+    copied = {n for n in cur if base.get(n) == digests[n]}
+    added, removed = sorted(set(servers) - set(cur)), sorted(copied - set(servers))
+    edited = [n for n in cur if n in servers and cur[n] != servers[n] and n not in copied]
+    merged = {n: v for n, v in cur.items() if n not in removed}
+    merged.update(servers)
+    notes = []
+    if added:
+        notes.append(f"+{', '.join(added)}")
+    if removed:
+        notes.append(f"-{', '.join(removed)}")
+    if removed or edited:
+        saved = new_backup(f"mcp-servers.{profile.name}.json")
+        write_json_atomic(saved, {n: cur[n] for n in removed + edited}, 0o600)
+        notes.append(f"backup in {saved}")
+    if merged != cur:
+        data["mcpServers"] = merged
+        write_json_atomic(profile.global_json, data, 0o600)
+    if base != _mcp_digests(servers):
+        write_json_atomic(base_f, _mcp_digests(servers), 0o600)
     if merged == cur:
         return None
-    data["mcpServers"] = merged
-    write_json_atomic(profile.global_json, data, 0o600)
-    added = sorted(set(hub_servers) - set(cur))
-    return f"MCP servers synced to {profile.name}" + (f" (+{', '.join(added)})" if added else "")
+    return f"MCP servers synced to {profile.name}" + (f" ({'; '.join(notes)})" if notes else "")
 
 
 def seed_profile_json(profile: Profile) -> bool:
@@ -320,6 +345,7 @@ def seed_profile_json(profile: Profile) -> bool:
     if trusted:
         data["projects"] = trusted
     write_json_atomic(profile.global_json, data, 0o600)
+    write_json_atomic(_base_path(profile, "mcp.json"), _mcp_digests(data.get("mcpServers") or {}), 0o600)
     return True
 
 

@@ -261,6 +261,54 @@ class ProfilesTest(IsolatedHome):
         self.assertIsNone(prof.sync_mcp(p))
         self.assertEqual(p.global_json.read_text(), "{broken")
 
+    def servers(self, path, **changes):
+        """Set (or with None, remove) MCP servers in a .claude.json; returns their names."""
+        data = self.read_json(path)
+        for name, v in changes.items():
+            if v is None:
+                del data["mcpServers"][name]
+            else:
+                data["mcpServers"][name] = v
+        self.write_json(path, data)
+        return sorted(data["mcpServers"])
+
+    def test_a_removed_mcp_server_goes_from_the_accounts_but_their_own_stay(self):
+        p = self.make()  # copies hubsrv
+        self.servers(p.global_json, own={"command": "mine"})
+        self.servers(self.hub_json, two={"command": "2"}, three={"command": "3", "env": {"KEY": "secret"}})
+        prof.sync_mcp(p)
+        self.servers(p.global_json, two={"command": "2", "args": ["edited here"]})
+        self.servers(self.hub_json, hubsrv=None, two=None, three=None)  # Claude Code leaves "mcpServers": {}
+        out = prof.sync_mcp(p)
+        self.assertIn("-hubsrv, three", out)
+        self.assertEqual(self.servers(p.global_json), ["own", "two"], "added or edited in the account: kept")
+        saved = self.backups()
+        self.assertEqual([self.read_json(b) for b in saved],
+                         [{"hubsrv": {"command": "x"}, "three": {"command": "3", "env": {"KEY": "secret"}}}])
+        self.assertEqual(oct(saved[0].stat().st_mode & 0o777), "0o600")
+        self.assertIsNone(prof.sync_mcp(p))
+        base = self.home / ".claude-accounts" / "sync-base" / "work" / "mcp.json"
+        self.assertNotIn("secret", base.read_text())
+
+    def test_a_missing_or_new_claude_json_removes_no_mcp_server(self):
+        p = self.make()
+        data = self.read_json(self.hub_json)
+        del data["mcpServers"]
+        for text in (None, "{half", json.dumps(data)):
+            self.hub_json.unlink() if text is None else self.hub_json.write_text(text)
+            self.assertIsNone(prof.sync_mcp(p))
+            self.assertEqual(self.servers(p.global_json), ["hubsrv"], text)
+
+    def test_an_mcp_server_edited_in_the_account_is_backed_up_before_the_hub_copy_replaces_it(self):
+        p = self.make()
+        self.servers(self.hub_json, hubsrv={"command": "newer"})
+        self.assertIn("synced", prof.sync_mcp(p))
+        self.assertEqual(self.backups(), [], "only cas's own copy was replaced")
+        self.servers(p.global_json, hubsrv={"command": "edited here"})
+        self.assertIn("backup", prof.sync_mcp(p))
+        self.assertEqual(self.read_json(p.global_json)["mcpServers"], {"hubsrv": {"command": "newer"}})
+        self.assertEqual([self.read_json(b) for b in self.backups()], [{"hubsrv": {"command": "edited here"}}])
+
     def test_env_and_current_profile(self):
         p = self.make()
         cfg = Config.load()
