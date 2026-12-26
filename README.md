@@ -339,7 +339,7 @@ Freshest source wins, and every number shows its source and age:
    A token lasts about 8 hours. When an idle account's has expired, cas renews it the way Claude
    Code does (the login's refresh token, sent to platform.claude.com) and saves the result where
    Claude Code keeps the login. Renewing replaces the refresh token, so cas does it only while no
-   Claude Code session runs on that account, holding Claude Code's own lock for saving a login;
+   Claude Code session runs on that account, holding Claude Code's own locks for renewing and saving one;
    each renewal goes in `~/.claude-accounts/logs/renew.log`. `renew_logins: false` leaves it to
    Claude Code, the next time it runs on that account.
 
