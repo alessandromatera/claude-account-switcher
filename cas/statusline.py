@@ -47,6 +47,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import agents as subagents
 from . import keychain, picker, resets
+from .background import refresh_in_background
 from .config import Config, Profile
 from .current import active_profile
 from .ui import left_color, when
@@ -133,8 +134,6 @@ def _room(cfg: Config, e: Any, now: float, c: Any, mark: str = "") -> str:
 def refresh_usage(cfg: Config) -> None:
     """Keep every account's usage current during the session. This one's comes on stdin, so it is
     fetched only when stdin brought nothing newer for a while: no reply yet, or old numbers repeated."""
-    from .cli import refresh_in_background  # cli imports this module lazily: no cycle
-
     refresh_in_background(cfg)
 
 

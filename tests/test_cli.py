@@ -11,8 +11,8 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import (__version__, claudecode, cli, config, current, launchd, planner, resets, sessions, shared, statusline,
-                 transcripts, ui, usage)
+from cas import (__version__, background, claudecode, cli, config, current, launchd, planner, resets, sessions, shared,
+                 statusline, transcripts, ui, usage)
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -589,17 +589,17 @@ class CliTest(IsolatedHome):
         usage.record_snapshot("default", usage.Snapshot(now, "live", usage.Window(40, now + 3600),
                                                          usage.Window(10, now + 86400), "acct-hub"))
         with mock.patch("subprocess.Popen") as popen, redirect_stdout(io.StringIO()) as out:
-            started = cli.prime_others(cfg, cfg.get("work"), ui.Style(False), now)
+            started = background.prime_others(cfg, cfg.get("work"), ui.Style(False), now)
             # default has an open window, third isn't logged in, work is the target
             self.assertEqual(started, [])
-            started = cli.prime_others(cfg, cfg.get("default"), ui.Style(False), now)
+            started = background.prime_others(cfg, cfg.get("default"), ui.Style(False), now)
             self.assertEqual(started, ["work"])
             self.assertEqual(popen.call_args[0][0][-2:], ["ping", "work"])
             self.assertTrue(popen.call_args[1]["start_new_session"])
-            self.assertEqual(cli.prime_others(cfg, cfg.get("default"), ui.Style(False), now + 60), [],
+            self.assertEqual(background.prime_others(cfg, cfg.get("default"), ui.Style(False), now + 60), [],
                              "not spawned twice within 10 minutes")
             cfg.settings["prime_others_on_start"] = False
-            self.assertEqual(cli.prime_others(cfg, cfg.get("default"), ui.Style(False), now + 3600), [])
+            self.assertEqual(background.prime_others(cfg, cfg.get("default"), ui.Style(False), now + 3600), [])
         self.assertIn("opening the 5-hour window of work", out.getvalue())
 
     def test_rename_that_macos_refuses_changes_nothing(self):
@@ -994,21 +994,21 @@ class CliTest(IsolatedHome):
                                                          usage.Window(10, now + 86400), "acct-hub"))
         with mock.patch("subprocess.Popen") as popen:
             # default is fresh, third isn't logged in, work has no data at all
-            self.assertEqual(cli.refresh_in_background(cfg, now=now), ["work"])
-            self.assertEqual(popen.call_args[0][0][-2:], [cli.REFRESH_CMD, "work"])
+            self.assertEqual(background.refresh_in_background(cfg, now=now), ["work"])
+            self.assertEqual(popen.call_args[0][0][-2:], [background.REFRESH_CMD, "work"])
             self.assertTrue(popen.call_args[1]["start_new_session"])
-            self.assertEqual(cli.refresh_in_background(cfg, now=now + 30), [],
+            self.assertEqual(background.refresh_in_background(cfg, now=now + 30), [],
                              "the status line asks on every refresh: one fetch per live_max_age_s, even if it failed")
-            self.assertEqual(cli.refresh_in_background(cfg, skip=["work"], now=now), [], "a ping refreshes it")
-            self.assertEqual(cli.refresh_in_background(cfg, now=now + 3600), ["default", "work"])
+            self.assertEqual(background.refresh_in_background(cfg, skip=["work"], now=now), [], "a ping refreshes it")
+            self.assertEqual(background.refresh_in_background(cfg, now=now + 3600), ["default", "work"])
             cfg.settings["live_usage"] = "never"
-            self.assertEqual(cli.refresh_in_background(cfg, now=now + 3600), [])
+            self.assertEqual(background.refresh_in_background(cfg, now=now + 3600), [])
         self.assertEqual(popen.call_count, 2)
 
         cfg.settings["live_usage"] = "auto"
         with patch_cas("refresh", return_value=(None, "token expired")) as ref, \
                 redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(cli.main([cli.REFRESH_CMD, "work", "third", "gone"]), 0)
+            self.assertEqual(cli.main([background.REFRESH_CMD, "work", "third", "gone"]), 0)
         self.assertEqual([c[0][0].name for c in ref.call_args_list], ["work"])
         self.assertIn("work: token expired", out.getvalue())
 
