@@ -134,26 +134,28 @@ def ensure_links(profile: Profile) -> List[str]:
 
 # --------------------------------------------------------------------------- file sync
 
-def _merge_json(base: Any, hub: Any, prof: Any) -> Any:
-    """Three-way merge of JSON objects, key by key; other types: prefer whichever changed."""
-    if isinstance(base, dict) and isinstance(hub, dict) and isinstance(prof, dict):
-        out: Dict[str, Any] = {}
-        for k in list(hub.keys()) + [k for k in prof.keys() if k not in hub]:
-            b, h, p = base.get(k, _MISSING), hub.get(k, _MISSING), prof.get(k, _MISSING)
-            if h == p:
-                v = h
-            elif h == b:
-                v = p
-            elif p == b:
-                v = h
-            else:
-                v = _merge_json(b if b is not _MISSING else {}, h, p) if isinstance(h, dict) and isinstance(p, dict) else p
-            if v is not _MISSING:
-                out[k] = v
-        return out
-    if hub == base:
-        return prof
-    return hub if prof == base else prof
+def _merge_json(base: Any, hub: Dict[str, Any], prof: Dict[str, Any], hub_newer: bool,
+                clashes: List[str], path: str = "") -> Dict[str, Any]:
+    """Three-way merge of JSON objects, key by key. An edit beats a deletion; of two edits the newer
+    file's wins, and the key goes in `clashes`."""
+    base = base if isinstance(base, dict) else {}
+    out: Dict[str, Any] = {}
+    for k in list(hub) + [k for k in prof if k not in hub]:
+        b, h, p = base.get(k, _MISSING), hub.get(k, _MISSING), prof.get(k, _MISSING)
+        if h == p or p == b:
+            v = h
+        elif h == b or h is _MISSING:
+            v = p
+        elif p is _MISSING:
+            v = h
+        elif isinstance(h, dict) and isinstance(p, dict):
+            v = _merge_json(b, h, p, hub_newer, clashes, f"{path}{k}.")
+        else:
+            v = h if hub_newer else p
+            clashes.append(path + k)
+        if v is not _MISSING:
+            out[k] = v
+    return out
 
 
 class _Missing:
@@ -198,22 +200,28 @@ def sync_file(profile: Profile, name: str) -> Optional[str]:
         return f"{name}: hub -> {profile.name}"
 
     # Both changed (or no base yet).
+    h_time, p_time = hub_f.stat().st_mtime, prof_f.stat().st_mtime
+    loser = prof_f if h_time >= p_time else hub_f
+    loser_tag = profile.name if loser == prof_f else "hub"
     if name in JSON_FILES:
         try:
             hub_d, prof_d = read_json_strict(hub_f), read_json_strict(prof_f)
-            base_d = read_json(base_f, {}) if b else {}
         except Unreadable:
             hub_d = prof_d = None
         if isinstance(hub_d, dict) and isinstance(prof_d, dict):
-            merged = _merge_json(base_d if isinstance(base_d, dict) else {}, hub_d, prof_d)
-            text = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
-            write_text_atomic(hub_f, text)
+            clashes: List[str] = []
+            merged = _merge_json(read_json(base_f), hub_d, prof_d, h_time >= p_time, clashes)
+            done = f"{name}: merged edits from hub and {profile.name}"
+            if clashes:
+                done += (f"; both changed {', '.join(clashes)}: kept the newer, backup of the other in "
+                         f"{_backup(loser, loser_tag)}")
+            write_text_atomic(hub_f, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+            os.utime(hub_f, (max(h_time, p_time),) * 2)  # as old as its last edit, for the next account's turn
             copy_atomic(hub_f, prof_f)
             remember(hub_f)
-            return f"{name}: merged edits from hub and {profile.name}"
-    newer_is_prof = prof_f.stat().st_mtime > hub_f.stat().st_mtime
-    winner, loser = (prof_f, hub_f) if newer_is_prof else (hub_f, prof_f)
-    saved = _backup(loser, "hub" if loser == hub_f else profile.name)
+            return done
+    winner = hub_f if loser == prof_f else prof_f
+    saved = _backup(loser, loser_tag)
     copy_atomic(winner, loser)
     remember(winner)
     return f"{name}: both sides changed; kept the newer one, backup of the other in {saved}"

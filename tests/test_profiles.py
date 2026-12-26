@@ -93,6 +93,52 @@ class ProfilesTest(IsolatedHome):
         self.assertEqual((self.hub / "CLAUDE.md").read_text(), "b edit")
         self.assertEqual({p.read_text() for p in self.backups()}, {"hub edit", "a edit"})
 
+    def edit(self, where, data, age, name="settings.json"):
+        """Write a file as if it had been saved `age` seconds ago."""
+        path = (where if where == self.hub else where.dir) / name
+        path.write_text(data if isinstance(data, str) else json.dumps(data))
+        t = time.time() - age
+        os.utime(path, (t, t))
+
+    def test_same_setting_edited_on_both_sides_newer_wins_and_the_other_is_backed_up(self):
+        self.edit(self.hub, {"model": "opus", "env": {"A": "1", "B": "1"}, "x": 1}, 900)
+        p = self.make()
+        # the hub is newer
+        self.edit(p, {"model": "haiku", "env": {"A": "2", "B": "1"}, "x": 1, "mine": 1}, 200)
+        self.edit(self.hub, {"model": "sonnet", "env": {"A": "3", "B": "1"}, "x": 1}, 100)
+        out = prof.sync_files(p)
+        want = {"model": "sonnet", "env": {"A": "3", "B": "1"}, "x": 1, "mine": 1}
+        self.assertEqual(self.read_json(self.hub / "settings.json"), want)
+        self.assertEqual(self.read_json(p.dir / "settings.json"), want)
+        self.assertIn("model, env.A", out[0])
+        self.assertEqual([self.read_json(b)["model"] for b in self.backups()], ["haiku"])
+        # the profile is newer
+        self.edit(self.hub, dict(want, model="opus"), 100)
+        self.edit(p, dict(want, model="haiku"), 50)
+        prof.sync_files(p)
+        self.assertEqual(self.read_json(self.hub / "settings.json")["model"], "haiku")
+        self.assertEqual(sorted(self.read_json(b)["model"] for b in self.backups()), ["haiku", "opus"])
+
+    def test_an_edited_setting_beats_its_deletion(self):
+        start = {"a": 1, "b": 1, "c": 1, "d": {"k": 1}}
+        self.edit(self.hub, start, 900)
+        p = self.make()
+        self.edit(self.hub, {"a": 2, "c": 1, "d": {"k": 2}}, 100)  # a edited, b deleted, d.k edited
+        self.edit(p, {"b": 2, "d": {}}, 50)  # a deleted, b edited, c deleted, d.k deleted
+        prof.sync_files(p)
+        self.assertEqual(self.read_json(self.hub / "settings.json"), {"a": 2, "b": 2, "d": {"k": 2}})
+        self.assertEqual(self.backups(), [], "nothing was lost")
+
+    def test_newest_of_three_edits_wins(self):
+        self.edit(self.hub, {"model": "opus", "n": 0}, 900)
+        a, b = self.make("a"), self.make("b")
+        self.edit(self.hub, {"model": "opus", "n": 1}, 400)
+        self.edit(a, {"model": "haiku", "n": 0}, 300)
+        self.edit(b, {"model": "sonnet", "n": 0}, 200)
+        prof.sync_files(a)  # merges, which must not make the hub's copy look newer than b's
+        prof.sync_files(b)
+        self.assertEqual(self.read_json(self.hub / "settings.json"), {"model": "sonnet", "n": 1})
+
     def test_real_dir_in_profile_is_merged_into_hub(self):
         p = self.make()
         (p.dir / "agents").unlink()
