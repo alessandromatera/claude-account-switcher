@@ -147,8 +147,8 @@ def snapshot_from_api(data: Any, source: str, fetched_at: Optional[float] = None
 
 
 def snapshot_from_claude_cache(profile: Profile) -> Optional[Snapshot]:
-    data = read_json(profile.global_json, {}) or {}
-    cached = data.get("cachedUsageUtilization") if isinstance(data, dict) else None
+    data = profile.account_data()
+    cached = data.get("cachedUsageUtilization")
     if not isinstance(cached, dict):
         return None
     acct = (data.get("oauthAccount") or {}).get("accountUuid")

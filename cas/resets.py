@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
 from . import resetlog
-from .config import Profile, read_json
+from .config import Profile
 from .ui import day_or_time
 from .usage import load_state, parse_time, update_state
 
@@ -196,8 +196,8 @@ def parse_status(block: Any, fetched_at: Optional[float] = None, source: str = "
 
 
 def from_claude_cache(profile: Profile) -> Optional[ResetStatus]:
-    data = read_json(profile.global_json, {}) or {}
-    c = data.get("unusedLimitResetStatusCache") if isinstance(data, dict) else None
+    data = profile.account_data()
+    c = data.get("unusedLimitResetStatusCache")
     if not isinstance(c, dict):
         return None
     acct = (data.get("oauthAccount") or {}).get("accountUuid")
@@ -213,9 +213,7 @@ def from_claude_cache(profile: Profile) -> Optional[ResetStatus]:
 
 def feature_enabled(profile: Profile) -> Optional[bool]:
     """Is the limit-reset feature on for this account, per Claude Code's cached feature flags?"""
-    data = read_json(profile.global_json, {}) or {}
-    if not isinstance(data, dict):
-        return None
+    data = profile.account_data()
     seen_any = False
     for key in ("cachedGrowthBookFeatures", "cachedFeatureFlags"):
         flags = data.get(key)

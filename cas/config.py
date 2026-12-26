@@ -306,6 +306,28 @@ def keychain_account() -> str:
     return user if re.fullmatch(r"[a-zA-Z0-9._-]+", user or "") else "claude-code-user"
 
 
+# .claude.json files already parsed: path -> (file identity, content). One status line needs each about
+# five times. Checked against the file at every use, because `cas run` lives for hours.
+_accounts: Dict[Path, Any] = {}
+
+
+def _read_account(path: Path) -> Dict[str, Any]:
+    """An account's .claude.json, {} if missing or unreadable. Shared between callers: never modify it."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            identity = (st.st_ino, st.st_size, st.st_mtime_ns)
+            known = _accounts.get(path)
+            if known and known[0] == identity:
+                return known[1]
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    data = data if isinstance(data, dict) else {}
+    _accounts[path] = (identity, data)
+    return data
+
+
 @dataclass
 class Profile:
     name: str
@@ -339,10 +361,13 @@ class Profile:
         env["CAS_PROFILE"] = self.name
         return env
 
+    def account_data(self) -> Dict[str, Any]:
+        """The account's .claude.json, for reading only: to change the file, read it with read_json_strict."""
+        return _read_account(self.global_json)
+
     def oauth_account(self) -> Dict[str, Any]:
-        data = read_json(self.global_json, {}) or {}
-        acct = data.get("oauthAccount") if isinstance(data, dict) else None
-        return acct if isinstance(acct, dict) else {}
+        acct = self.account_data().get("oauthAccount")
+        return dict(acct) if isinstance(acct, dict) else {}
 
     @property
     def email(self) -> Optional[str]:
