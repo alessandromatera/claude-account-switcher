@@ -8,7 +8,7 @@ from unittest import mock
 
 from cas import cli, launchd, resets, usage
 from cas.config import Config
-from tests.helpers import PRO_ACCOUNT, IsolatedHome
+from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
 
 
 def run(*argv):
@@ -36,7 +36,7 @@ class SessionFlagsTest(Base):
     """cas's own flags work on either side of the account name; the rest goes to claude."""
 
     def parse(self, *argv):
-        with mock.patch.object(cli, f"cmd_{argv[0]}", return_value=0) as cmd:
+        with patch_cas(f"cmd_{argv[0]}", return_value=0) as cmd:
             rc, _, err = run(*argv)
         self.assertEqual(rc, 0, err)
         return cmd.call_args[0][0]
@@ -101,7 +101,7 @@ class ScheduleErrorsTest(Base):
         no = mock.Mock(returncode=5, stderr="Input/output error", stdout="")
         with mock.patch.object(launchd, "_launchctl", return_value=no), \
                 mock.patch.object(launchd, "supported", return_value=True), \
-                mock.patch.object(cli, "find_claude", return_value="/bin/echo"):
+                patch_cas("find_claude", return_value="/bin/echo"):
             rc, out, err = run("schedule", "apply", "-y")
             self.assertEqual(rc, 1)
             self.assertIn("Input/output error", err)
@@ -155,12 +155,12 @@ class RunSubcommandTest(Base):
         now = time.time()
         usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(100, now + 3600),
                                                      usage.Window(10, now + 86400), "acct-work"))
-        with mock.patch.object(cli, "find_claude", return_value="/bin/echo"), \
-                mock.patch.object(cli, "run_claude", return_value=3) as claude, \
-                mock.patch.object(cli, "prime_others", return_value=[]) as prime, \
-                mock.patch.object(cli, "refresh_in_background", return_value=[]), \
-                mock.patch.object(cli, "set_current") as current, \
-                mock.patch.object(cli, "decide", side_effect=AssertionError("no menu")):
+        with patch_cas("find_claude", return_value="/bin/echo"), \
+                patch_cas("run_claude", return_value=3) as claude, \
+                patch_cas("prime_others", return_value=[]) as prime, \
+                patch_cas("refresh_in_background", return_value=[]), \
+                patch_cas("set_current") as current, \
+                patch_cas("decide", side_effect=AssertionError("no menu")):
             rc, _, _ = run("run", "work", "mcp", "list")
         self.assertEqual(rc, 3)
         self.assertEqual(claude.call_args[0][1], ["mcp", "list"])

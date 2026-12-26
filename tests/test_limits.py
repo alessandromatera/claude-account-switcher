@@ -8,10 +8,10 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, picker, resets, transcripts, usage
+from cas import cli, picker, resets, transcripts, ui, usage
 from cas.config import DEFAULT_SETTINGS, Config, Profile
 from cas.usage import Effective
-from tests.helpers import PRO_ACCOUNT, IsolatedHome
+from tests.helpers import PRO_ACCOUNT, IsolatedHome, patch_cas
 
 HOUR = 3600.0
 DAY = 24 * HOUR
@@ -35,11 +35,9 @@ class LimitBase(IsolatedHome):
         self.now = time.time()
         for target, value in (("prime_others", []), ("refresh_in_background", []), ("find_claude", "claude"),
                               ("ensure_login", None)):
-            p = mock.patch.object(cli, target, return_value=value)
-            p.start()
-            self.addCleanup(p.stop)
+            self.enter(patch_cas(target, return_value=value))
         # any way to start the real claude or open a browser fails the test
-        p = mock.patch.object(cli.subprocess, "call", side_effect=AssertionError("must not start anything"))
+        p = mock.patch("subprocess.call", side_effect=AssertionError("must not start anything"))
         p.start()
         self.addCleanup(p.stop)
 
@@ -83,11 +81,11 @@ class LimitBase(IsolatedHome):
             steps.pop(0)(args)
             return 0
         answers = list(answers or [])
-        with mock.patch.object(cli, "run_claude", claude), \
+        with patch_cas("run_claude", claude), \
                 mock.patch("sys.stdin.isatty", return_value=bool(answers)), \
                 mock.patch("builtins.input", side_effect=lambda *_: answers.pop(0)), \
                 redirect_stdout(io.StringIO()) as out:
-            cli.run_loop(cfg, target, list(args), mode, cli.Style(False))
+            cli.run_loop(cfg, target, list(args), mode, ui.Style(False))
         return starts, out.getvalue()
 
 
@@ -153,7 +151,7 @@ class OpenAndWaitTest(LimitBase):
         starts, out = self.loop(self.config(), [first, lambda _: self.reading("work", 95, 4 * HOUR), lambda _: None],
                                 mode="ask", answers=["1", "", "2"])
         self.assertEqual([s[0] for s in starts], ["default", "work", "default"], out)
-        self.assertIn(f"open Claude Code on default anyway and wait for {cli.when(self.now + HOUR / 2)}", out)
+        self.assertIn(f"open Claude Code on default anyway and wait for {ui.when(self.now + HOUR / 2)}", out)
 
     def test_the_menu_describes_the_limit_claude_code_reported(self):
         def first(args):
@@ -163,7 +161,7 @@ class OpenAndWaitTest(LimitBase):
                 {"id": "g1", "resets_left": 1, "clears": ["five_hour"], "type": "session"}]}))
         _, out = self.loop(self.config(), [first], mode="ask")
         self.assertIn("default reached its weekly limit", out)
-        self.assertIn(f"stop here and wait for {cli.when(self.now + 2 * DAY)}", out)
+        self.assertIn(f"stop here and wait for {ui.when(self.now + 2 * DAY)}", out)
         self.assertNotIn("use 5-hour reset", out, "it wouldn't clear the weekly limit")
 
 
@@ -179,8 +177,7 @@ class UseResetTest(LimitBase):
         self.reading("default", 95, 4 * HOUR)
         resets.set_manual(self.cfg.hub(), 2, "full")
         self.say_limit("s1", "hello")
-        self.web = mock.patch.object(cli, "use_reset_on_web", return_value=True).start()
-        self.addCleanup(mock.patch.stopall)
+        self.web = self.enter(patch_cas("use_reset_on_web", return_value=True))
 
     def claude_has_limit_reset(self):
         data = self.read_json(self.hub_json)
@@ -190,16 +187,16 @@ class UseResetTest(LimitBase):
     def resolve(self):
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
                 redirect_stdout(io.StringIO()):
-            p, args = cli.resolve_target(self.cfg, "auto", cli.Style(False))
+            p, args = cli.resolve_target(self.cfg, "auto", ui.Style(False))
         return p and p.name, args
 
     def handoff(self, *claude_args, yes=False):
         """The run_loop call `cas handoff` ends in: (account, claude args, mode, prompt), or None."""
         ns = argparse.Namespace(session="s1", profile=None, yes=yes, no_agents=True, claude_args=list(claude_args))
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="1"), \
-                mock.patch.object(cli, "open_elsewhere", return_value=False), \
-                mock.patch.object(cli, "session_profile", return_value=self.cfg.hub()), \
-                mock.patch.object(cli, "run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()):
+                patch_cas("open_elsewhere", return_value=False), \
+                patch_cas("session_profile", return_value=self.cfg.hub()), \
+                patch_cas("run_loop", return_value=0) as rl, redirect_stdout(io.StringIO()):
             self.assertEqual(cli.cmd_handoff(ns), 0)
         if not rl.called:
             return None
@@ -227,8 +224,7 @@ class UseResetTest(LimitBase):
     def test_limit_reset_comes_before_the_message_you_gave(self):
         """`claude` takes its first message and drops the rest: yours went to an account at its limit."""
         self.claude_has_limit_reset()
-        p = mock.patch.object(cli, "refresh_in_background")
-        p.start()
+        self.enter(patch_cas("refresh_in_background"))
         starts, out = self.loop(self.cfg, [lambda _: self.reading("default", 5, 5 * HOUR)], target="auto",
                                 args=["--add-dir", "/x", "--verbose", "fix it"], answers=["1"])
         args = [a for a in starts[0][1] if a not in ("--session-id",)]
@@ -263,7 +259,7 @@ class KnownResetTest(LimitBase):
         resets.set_manual(cfg.get("work"), 2, "full")
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                 redirect_stdout(io.StringIO()) as out:
-            a = cli.decide(cfg, cli.gather(cfg), cli.Style(False), None, "ask")
+            a = cli.decide(cfg, cli.gather(cfg), ui.Style(False), None, "ask")
         self.assertIn("use full reset on work, 2 left", out.getvalue())
         self.assertEqual((a.kind, a.profile.name), ("reset", "work"))
 

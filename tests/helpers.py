@@ -1,9 +1,14 @@
+import importlib
 import json
 import os
+import pkgutil
 import tempfile
 import unittest
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
+
+import cas
 
 PRO_ACCOUNT = {
     "accountUuid": "acct-hub",
@@ -11,6 +16,21 @@ PRO_ACCOUNT = {
     "organizationType": "claude_pro",
     "billingType": "stripe_subscription",
 }
+
+
+@contextmanager
+def patch_cas(name, *args, **kwargs):
+    """mock.patch `name` in every cas module that has it. `from .x import name` gives each module its
+    own reference: patching only one could let another start the real claude."""
+    mods = [importlib.import_module(f"cas.{m.name}") for m in pkgutil.iter_modules(cas.__path__)]
+    mods = [m for m in mods if name in vars(m)]
+    if len({id(vars(m)[name]) for m in mods}) != 1:
+        raise AssertionError(f"{name}: not one thing in cas, but {[m.__name__ for m in mods]}")
+    with ExitStack() as stack:
+        fake = stack.enter_context(mock.patch.object(mods[0], name, *args, **kwargs))
+        for m in mods[1:]:
+            stack.enter_context(mock.patch.object(m, name, fake))
+        yield fake
 
 
 class IsolatedHome(unittest.TestCase):
@@ -58,6 +78,12 @@ class IsolatedHome(unittest.TestCase):
             else:
                 os.environ[k] = v
         self._tmp.cleanup()
+
+    def enter(self, context):
+        """Enter a context manager for the rest of the test (unittest's enterContext needs Python 3.11)."""
+        value = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return value
 
     @staticmethod
     def write_json(path, data):

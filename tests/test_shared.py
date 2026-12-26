@@ -9,7 +9,8 @@ from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from cas import cli, shared, transcripts
+from cas import cli, keychain, shared, transcripts
+from cas.config import Config, Profile
 
 
 class TwoMachines(unittest.TestCase):
@@ -252,14 +253,14 @@ class TwoMachines(unittest.TestCase):
         self.assertTrue((a / "m0.md").exists())
 
     def test_projects_root_defaults_to_home(self):
-        self.assertEqual(cli.Config({}).settings["projects_root"], "~")
+        self.assertEqual(Config({}).settings["projects_root"], "~")
 
     def test_recorded_resets_are_shared_and_each_use_counted_once(self):
         from cas import resetlog
 
         for name in self.homes:
             with self.on(name):
-                cli.Config({"settings": self.settings}).save()
+                Config({"settings": self.settings}).save()
         acct = "acct-1"
         with self.on("laptop"):
             resetlog.set_count(acct, 4, "full", None)
@@ -390,15 +391,15 @@ class TwoMachines(unittest.TestCase):
         md = {}
         for name, h in self.homes.items():
             with self.on(name):
-                cfg = cli.Config({"settings": self.settings})
-                p = cli.Profile(name="work", config_dir=h / ".claude-accounts" / "profiles" / "work")
+                cfg = Config({"settings": self.settings})
+                p = Profile(name="work", config_dir=h / ".claude-accounts" / "profiles" / "work")
                 prof.create_dir(p)
                 cfg.put(p)
                 cfg.save()
                 md[name] = p.dir / "CLAUDE.md"
 
         def cas_sync(name):
-            with self.on(name), mock.patch.object(cli.keychain, "settle", return_value=(None, [])), \
+            with self.on(name), mock.patch.object(keychain, "settle", return_value=(None, [])), \
                     redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(cli.main(["sync"]), 0)
             return out.getvalue()
@@ -433,7 +434,7 @@ class TwoMachines(unittest.TestCase):
             data = json.loads(settings.read_text())
             self.assertEqual(data["hooks"], {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]})
 
-            cfg = cli.Config({"settings": self.settings})
+            cfg = Config({"settings": self.settings})
             (self.mem("laptop") / "MEMORY.md").write_text("z")
             with mock.patch("sys.stdin", io.StringIO(json.dumps({"transcript_path": "/x/y.jsonl", "cwd": "/"}))), \
                     redirect_stdout(io.StringIO()) as out:

@@ -11,7 +11,7 @@ from unittest import mock
 from cas import cli, current, resetlog, resets, statusline, usage
 from cas.config import Config, Unreadable, config_path, state_dir
 
-from .helpers import IsolatedHome
+from .helpers import IsolatedHome, patch_cas
 
 
 class DamagedConfigTest(IsolatedHome):
@@ -44,7 +44,7 @@ class DamagedConfigTest(IsolatedHome):
         self.damage()
         for argv in (["add", "new", "--no-login"], ["list"], ["init"], ["run", "work"], ["_refresh", "work"]):
             with self.subTest(argv):
-                with mock.patch("cas.cli.run_claude", side_effect=AssertionError("must not start claude")):
+                with patch_cas("run_claude", side_effect=AssertionError("must not start claude")):
                     rc, _, err = self.run_cas(*argv)
                 self.assertEqual(rc, 1)
                 self.assertIn(str(config_path()), err)
@@ -52,8 +52,8 @@ class DamagedConfigTest(IsolatedHome):
 
     def test_plain_claude_still_starts(self):
         self.damage()
-        with mock.patch("cas.cli.find_claude", return_value="/bin/claude"), \
-                mock.patch("os.execve") as run, mock.patch("cas.cli.refresh_in_background"):
+        with patch_cas("find_claude", return_value="/bin/claude"), \
+                mock.patch("os.execve") as run, patch_cas("refresh_in_background"):
             _, out, err = self.run_cas("claude", "-p", "hi")
         self.assertEqual(run.call_args[0][:2], ("/bin/claude", ["/bin/claude", "-p", "hi"]))
         self.assertNotIn("CLAUDE_CONFIG_DIR", run.call_args[0][2])
