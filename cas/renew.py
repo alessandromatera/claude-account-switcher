@@ -8,7 +8,7 @@ platform.claude.com), with the result saved where Claude Code keeps the login, i
 
 Renewing also replaces the refresh token: the old one stops working. Two renewals at once
 would leave one side with a dead login, so cas renews only when no Claude Code session is
-running on the account, and while it holds Claude Code's own lock for saving a login. Tokens
+running on the account, and while it holds Claude Code's own locks for renewing and saving one. Tokens
 are never printed or logged; `security` gets the login on stdin, as Claude Code passes it.
 """
 
@@ -181,30 +181,37 @@ def renew(profile: Profile, now: Optional[float] = None, timeout: float = 10.0
         return None, "can't tell whether Claude Code runs on it (it keeps no sessions/ folder), so cas won't renew"
     if running:
         return None, "Claude Code is open on it and renews it itself"
-    with keychain.claude_store_lock(profile.dir) as held:
-        if not held:
-            return None, "Claude Code is saving this login right now"
-        where, data = read_store(profile)
-        oauth = (data or {}).get("claudeAiOauth")
-        if where is None or not isinstance(oauth, dict) or not oauth.get("refreshToken"):
-            return None, "not logged in"
-        if not expired(oauth, now):
-            return oauth, None  # renewed meanwhile
-        got, err = _post(oauth["refreshToken"], oauth.get("scopes"), timeout)
-        if got is None:
-            _log(profile, f"not renewed: {err}")
-            return None, err
-        done = time.time()
-        new = dict(oauth, accessToken=got["access_token"], expiresAt=int((done + got["expires_in"]) * 1000))
-        if got.get("refresh_token"):
-            new["refreshToken"] = got["refresh_token"]
-        if isinstance(got.get("refresh_token_expires_in"), (int, float)):
-            new["refreshTokenExpiresAt"] = int((done + got["refresh_token_expires_in"]) * 1000)
-        if isinstance(got.get("scope"), str) and got["scope"].split():
-            new["scopes"] = got["scope"].split()
-        if not write_store(profile, where, dict(data, claudeAiOauth=new)):
-            _log(profile, "renewed but not saved: log in again on this account")
-            return None, "renewed, but the login could not be saved: log in again on this account"
-        _log(profile, f"renewed ({'Keychain' if where == 'keychain' else CREDENTIALS}), "
-                      f"good until {time.strftime('%H:%M', time.localtime(new['expiresAt'] / 1000))}")
-        return new, None
+    with keychain.claude_refresh_lock(profile.dir) as alone:
+        if not alone:
+            return None, "Claude Code is renewing this login right now"
+        with keychain.claude_store_lock(profile.dir) as held:
+            if held:
+                return _renew_locked(profile, now, timeout)
+    return None, "Claude Code is saving this login right now"
+
+
+def _renew_locked(profile: Profile, now: float, timeout: float) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    where, data = read_store(profile)
+    oauth = (data or {}).get("claudeAiOauth")
+    if where is None or not isinstance(oauth, dict) or not oauth.get("refreshToken"):
+        return None, "not logged in"
+    if not expired(oauth, now):
+        return oauth, None  # renewed meanwhile
+    got, err = _post(oauth["refreshToken"], oauth.get("scopes"), timeout)
+    if got is None:
+        _log(profile, f"not renewed: {err}")
+        return None, err
+    done = time.time()
+    new = dict(oauth, accessToken=got["access_token"], expiresAt=int((done + got["expires_in"]) * 1000))
+    if got.get("refresh_token"):
+        new["refreshToken"] = got["refresh_token"]
+    if isinstance(got.get("refresh_token_expires_in"), (int, float)):
+        new["refreshTokenExpiresAt"] = int((done + got["refresh_token_expires_in"]) * 1000)
+    if isinstance(got.get("scope"), str) and got["scope"].split():
+        new["scopes"] = got["scope"].split()
+    if not write_store(profile, where, dict(data, claudeAiOauth=new)):
+        _log(profile, "renewed but not saved: log in again on this account")
+        return None, "renewed, but the login could not be saved: log in again on this account"
+    _log(profile, f"renewed ({'Keychain' if where == 'keychain' else CREDENTIALS}), "
+                  f"good until {time.strftime('%H:%M', time.localtime(new['expiresAt'] / 1000))}")
+    return new, None

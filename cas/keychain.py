@@ -28,19 +28,22 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from calendar import timegm
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import ContextManager, Iterator, List, Optional, Tuple
 
 from .config import Profile, keychain_account
 
 LOCKED = 36  # `security` exit status for errSecInteractionNotAllowed: locked, and no way to prompt
 NOT_FOUND = 44  # errSecItemNotFound
-# Claude Code holds this lock (proper-lockfile: a directory) while it saves a renewed login.
-CLAUDE_STORE_LOCK = ".storage-write.lock"
+# Claude Code's locks on a config dir, and the age at which it takes one over (read from 2.1.330)
+CLAUDE_STORE_LOCK, STORE_LOCK_STALE_S = ".storage-write.lock", 15  # held while it saves a login
+CLAUDE_REFRESH_LOCK, REFRESH_LOCK_STALE_S = ".oauth_refresh.lock", 60  # held while it renews one
+LOCK_UPDATE_S = 5  # how often a held lock is made fresh
 
 
 def supported() -> bool:
@@ -140,23 +143,77 @@ def check(profile: Profile) -> Optional[Login]:
     return Login(is_locked() if has else None, has, at, file_at)
 
 
+def _take(lock: Path, stale: float) -> Optional[int]:
+    """Make the lock directory and open it. None when someone holds it or it can't be made."""
+    for _ in range(2):
+        try:
+            os.mkdir(lock)
+            return os.open(lock, os.O_RDONLY)
+        except FileExistsError:
+            pass
+        except OSError:
+            return None
+        try:
+            if time.time() - os.stat(lock).st_mtime <= stale:
+                return None
+            os.rmdir(lock)  # left by a crash: its owner would have kept it fresh
+        except FileNotFoundError:
+            pass  # released just now
+        except OSError:
+            return None
+    return None
+
+
 @contextmanager
-def claude_store_lock(config_dir: Path) -> Iterator[bool]:
-    """Take Claude Code's own credential-store lock, so it can't save a renewed login meanwhile.
-    Yields False when it's held (Claude Code is saving right now) or can't be taken."""
-    lock = config_dir / CLAUDE_STORE_LOCK
-    try:
-        os.mkdir(lock)
-    except OSError:
+def _claude_lock(lock: Path, stale: float) -> Iterator[bool]:
+    """Hold one of Claude Code's locks by its rules (proper-lockfile): a directory whose owner keeps its
+    mtime fresh, and which anyone may take over once that is `stale` seconds old. Yields False when it's
+    held or can't be taken."""
+    fd = _take(lock, stale)
+    if fd is None:
         yield False
         return
+    done = threading.Event()
+
+    def keep_fresh() -> None:
+        while not done.wait(LOCK_UPDATE_S):
+            try:
+                os.utime(fd)
+            except OSError:
+                pass
+
+    t = threading.Thread(target=keep_fresh, daemon=True)
+    t.start()
     try:
         yield True
     finally:
+        done.set()
+        t.join()
         try:
-            os.rmdir(lock)
+            if os.path.samestat(os.fstat(fd), os.stat(lock)):  # else taken over, say while the Mac slept
+                os.rmdir(lock)
         except OSError:
             pass
+        os.close(fd)
+
+
+def claude_store_lock(config_dir: Path) -> ContextManager[bool]:
+    """Claude Code's lock for saving a login: while cas holds it, Claude Code can't save one."""
+    return _claude_lock(config_dir / CLAUDE_STORE_LOCK, STORE_LOCK_STALE_S)
+
+
+@contextmanager
+def claude_refresh_lock(config_dir: Path) -> Iterator[bool]:
+    """Claude Code's lock for renewing a login: while cas holds it, a Claude Code that needs a new token
+    waits, then finds the one cas saved. Like Claude Code, takes the older versions' lock too, and does
+    without that one if it can't be made."""
+    older = Path(os.path.realpath(config_dir) + ".lock")
+    with _claude_lock(config_dir / CLAUDE_REFRESH_LOCK, REFRESH_LOCK_STALE_S) as held:
+        if not held:
+            yield False
+            return
+        with _claude_lock(older, REFRESH_LOCK_STALE_S) as held_older:
+            yield held_older or not older.exists()
 
 
 def settle(profile: Profile) -> Tuple[Optional[Login], List[str]]:

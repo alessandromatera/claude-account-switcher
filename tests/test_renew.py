@@ -107,6 +107,63 @@ class RenewTest(IsolatedHome):
             self.assertIn("saving", renew.renew(self.p)[1])
         post.assert_not_called()
 
+    def test_a_lock_left_by_a_crash_is_taken_over_as_claude_code_does(self):
+        for name, stale in ((".storage-write.lock", 15), (".oauth_refresh.lock", 60)):
+            with self.subTest(name):
+                self.write_json(self.cred, login(time.time() - 3600))
+                lock = self.p.dir / name
+                lock.mkdir()
+                os.utime(lock, (time.time() - stale + 5,) * 2)
+                with self.post() as post:
+                    self.assertIn("right now", renew.renew(self.p)[1])
+                post.assert_not_called()
+                self.assertTrue(lock.exists(), "someone else's: left alone")
+                os.utime(lock, (time.time() - stale - 5,) * 2)
+                with self.post():
+                    self.assertIsNone(renew.renew(self.p)[1])
+                self.assertFalse(lock.exists())
+
+    def test_holds_the_locks_claude_code_takes_to_renew(self):
+        """Holding only the one for saving let a Claude Code starting right then send the same refresh token."""
+        self.write_json(self.cred, login(time.time() - 3600))
+        locks = [self.p.dir / ".oauth_refresh.lock", self.p.dir / ".storage-write.lock",
+                 self.p.dir.resolve().with_name(".claude.lock")]  # the last one: older versions
+
+        def post(*_):
+            self.assertEqual([x.is_dir() for x in locks], [True] * 3)
+            return GOT, None
+        with mock.patch("cas.renew._post", side_effect=post):
+            self.assertIsNone(renew.renew(self.p)[1])
+        self.assertEqual([x.exists() for x in locks], [False] * 3)
+        for lock in locks:
+            self.write_json(self.cred, login(time.time() - 3600))
+            lock.mkdir()
+            with self.post() as sent:
+                self.assertIn("right now", renew.renew(self.p)[1], lock.name)
+            sent.assert_not_called()
+            self.assertEqual([x for x in locks if x.exists()], [lock])
+            lock.rmdir()
+
+    def test_a_slow_renewal_keeps_its_lock_and_leaves_one_it_lost(self):
+        self.write_json(self.cred, login(time.time() - 3600))
+        lock = self.p.dir / ".storage-write.lock"
+
+        def slow(*_):
+            os.utime(lock, (time.time() - 60,) * 2)
+            for _i in range(200):
+                if time.time() - lock.stat().st_mtime < 30:
+                    break
+                time.sleep(0.01)
+            self.assertLess(time.time() - lock.stat().st_mtime, 30, "kept fresh while it works")
+            lock.rmdir()  # the Mac slept: Claude Code took it over
+            lock.mkdir()
+            return GOT, None
+        with mock.patch("cas.renew._post", side_effect=slow), \
+                mock.patch("cas.keychain.LOCK_UPDATE_S", 0.02, create=True):
+            self.assertIsNone(renew.renew(self.p)[1])
+        self.assertTrue(lock.exists(), "not ours any more")
+        self.assertEqual(self.read_json(self.cred)["claudeAiOauth"]["refreshToken"], "new-refresh")
+
     def test_a_refused_renewal_changes_nothing(self):
         self.write_json(self.cred, login(time.time() - 3600))
         before = self.cred.read_text()
