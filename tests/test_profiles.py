@@ -169,6 +169,17 @@ class ProfilesTest(IsolatedHome):
         prof.sync_all([a, b])
         self.assertEqual([(d / "CLAUDE.md").read_text() for d in (self.hub, a.dir, b.dir)], ["# me\n"] * 3)
 
+    def test_a_file_deleted_on_both_sides_can_be_made_again(self):
+        (self.hub / "projects" / "-x").mkdir()
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        p = self.make()
+        for d in (self.hub, p.dir):
+            (d / "CLAUDE.md").unlink()
+        prof.sync_all([p])
+        self.edit(p, "# me\n", 10, "CLAUDE.md")
+        prof.sync_all([p])
+        self.assertEqual((self.hub / "CLAUDE.md").read_text(), "# me\n")
+
     def test_an_edited_file_beats_its_deletion(self):
         (self.hub / "projects" / "-x").mkdir()
         self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
