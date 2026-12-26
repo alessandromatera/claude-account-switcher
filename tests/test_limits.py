@@ -238,11 +238,18 @@ class UseResetTest(LimitBase):
 
     def test_handoff_keeps_the_claude_flags_and_yes_after_a_reset(self):
         self.assertEqual(self.handoff("--model", "opus", "go on", yes=True),
-                         ("default", ["--resume", "s1", "--model", "opus", "go on"], "auto"))
+                         ("default", ["--model", "opus", "go on", "--resume", "s1"], "auto"))
         self.claude_has_limit_reset()
         self.assertEqual(self.handoff("--model", "opus", "go on"),
-                         ("default", ["--resume", "s1", "--model", "opus", "/limit-reset full"], "ask"),
+                         ("default", ["--model", "opus", "--resume", "s1", "/limit-reset full"], "ask"),
                          "claude opens on one message: /limit-reset")
+
+
+    def test_handoff_never_ends_its_flags_on_one_that_takes_a_list(self):
+        """The message that continues the stopped agents came right after them: `--add-dir ../x <message>`."""
+        self.assertEqual(self.handoff("--add-dir", "../x")[1], ["--add-dir", "../x", "--resume", "s1"])
+        self.assertEqual(self.handoff("--add-dir", "../x", "--", "go on")[1],
+                         ["--add-dir", "../x", "--resume", "s1", "--", "go on"])
 
 
 class KnownResetTest(LimitBase):

@@ -1178,7 +1178,10 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     mode = "auto" if args.yes else cfg.settings.get("handoff", "ask")
     if opening is None:
         opening = agents_prompt(cut, target, style)
-    return run_loop(cfg, target, ["--resume", session] + claude_args, mode, style, prompt=opening)
+    # last of the flags: the opening message comes next, and `--add-dir ../x` would take it as one more folder
+    end = claude_args.index("--") if "--" in claude_args else len(claude_args)
+    claude_args[end:end] = ["--resume", session]
+    return run_loop(cfg, target, claude_args, mode, style, prompt=opening)
 
 
 # --------------------------------------------------------------------------- moving to another machine
