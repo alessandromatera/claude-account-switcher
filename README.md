@@ -246,10 +246,13 @@ the current account (when `cas run` or a handoff moves to another account on one
     this machine's files instead of reading their absence as deletions.
   - If this machine's `~/.claude`, or a project's folder in it, is gone, cas restores it from the
     shared folder instead of deleting the shared copy.
+  - The first sync after an update from a version that didn't check for this is a fresh one too.
   - If most of a memory folder vanishes at once, cas doesn't delete those files here; it logs a
     warning.
   - Files a cloud client hasn't downloaded yet (`.icloud` placeholders, or online-only files that can't
     be read while offline) are skipped until they arrive.
+- **Updating cas.** Update it on every machine: an older version doesn't know about deleted skill links
+  and lists them again.
 - **Not shared.** Logins, conversations (transcripts) and `settings.json`, which hold
   machine-specific paths. Log in separately on each machine; copying tokens between machines would
   make one log the other out when its token refreshes. A conversation moves when you ask:
