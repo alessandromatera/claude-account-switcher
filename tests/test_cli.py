@@ -572,7 +572,7 @@ class CliTest(IsolatedHome):
         calls, out = self.fake_run(cfg, "auto", answers=["", "2"])  # Enter = the reset, then "stop here and wait"
         self.assertEqual(len(calls), 2, out.getvalue())
         self.assertEqual(calls[1]["profile"], "default")
-        self.assertEqual(calls[1]["args"], ["--model", "opus", "--resume", calls[0]["args"][1], "/limit-reset 5-hour"])
+        self.assertEqual(calls[1]["args"], ["/limit-reset 5-hour", "--model", "opus", "--resume", calls[0]["args"][1]])
         text = out.getvalue()
         self.assertIn("you confirm there", text)
         self.assertEqual(text.count("use 5-hour reset on default"), 1, "reset offered only once per run")

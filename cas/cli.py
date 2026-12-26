@@ -463,6 +463,17 @@ def carry_flags(args: Sequence[str]) -> List[str]:
     return out
 
 
+def message_in(args: Sequence[str]) -> Optional[str]:
+    """The message among some claude args, when it is where people put it: first or last. A last value that
+    may belong to the flag before it doesn't count."""
+    if args and not args[0].startswith("-"):
+        return args[0]
+    if len(args) > 1 and not args[-1].startswith("-") and (
+            not args[-2].startswith("-") or "=" in args[-2] or args[-2] in CARRY_FLAGS_NOARG | {"--", "-c", "--continue"}):
+        return args[-1]
+    return None
+
+
 def has_flag(args: Sequence[str], flag: str) -> bool:
     return any(a == flag or a.startswith(flag + "=") for a in args)
 
@@ -891,8 +902,15 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
         args = list(claude_args)
         if p.model and not sub and not has_flag(args, "--model"):
             args = ["--model", p.model] + args
-        args += extra + pending
-        pending = []
+        opening, pending = extra + pending, []
+        if opening[:1] and opening[0].startswith("/limit-reset"):
+            # claude takes one message, the first: before yours, and before a flag that would swallow it
+            mine = message_in(args)
+            if mine:
+                print(style.dim(f"Claude Code opens on one message: send yours after the reset: {mine}"))
+            args = opening + args
+        else:
+            args += opening
         # Name the conversation ourselves, so the handoff resumes exactly this one even when
         # other Claude Code sessions are open in the same directory.
         own, picks = session_from_args(args)

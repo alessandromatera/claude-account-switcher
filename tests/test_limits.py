@@ -224,6 +224,18 @@ class UseResetTest(LimitBase):
         self.assertEqual(self.handoff(), ("default", ["--resume", "s1", "/limit-reset full"], "ask"))
         self.web.assert_not_called()
 
+    def test_limit_reset_comes_before_the_message_you_gave(self):
+        """`claude` takes its first message and drops the rest: yours went to an account at its limit."""
+        self.claude_has_limit_reset()
+        p = mock.patch.object(cli, "refresh_in_background")
+        p.start()
+        starts, out = self.loop(self.cfg, [lambda _: self.reading("default", 5, 5 * HOUR)], target="auto",
+                                args=["--add-dir", "/x", "--verbose", "fix it"], answers=["1"])
+        args = [a for a in starts[0][1] if a not in ("--session-id",)]
+        self.assertLess(args.index("/limit-reset full"), args.index("--add-dir"), "else it reads as a folder")
+        self.assertLess(args.index("/limit-reset full"), args.index("fix it"))
+        self.assertIn("send yours after the reset: fix it", out)
+
     def test_handoff_keeps_the_claude_flags_and_yes_after_a_reset(self):
         self.assertEqual(self.handoff("--model", "opus", "go on", yes=True),
                          ("default", ["--resume", "s1", "--model", "opus", "go on"], "auto"))
