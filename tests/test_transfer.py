@@ -152,6 +152,32 @@ class MoveBetweenMachines(unittest.TestCase):
             self.assertTrue(any("earlier copy" in a for a in actions))
         self.assertFalse(pkg.path.exists())
 
+    def test_agents_here_are_never_replaced_without_a_backup(self):
+        """The transcript is gone here, or is the same one, but its folder holds work the archive doesn't."""
+        backups = self.homes["desktop"] / ".claude-accounts" / "backups" / "conversations"
+        self.send()
+        package = {f: f.read_bytes() for f in (self.store / "handoffs").iterdir()}
+
+        def receive():
+            for f, data in package.items():
+                f.write_bytes(data)
+            with self.on("desktop"):
+                return transfer.unpack(self.settings, transfer.pending(self.settings)[0], self.project("desktop"))[1]
+
+        cwd = self.project("desktop")
+        dest = self.homes["desktop"] / ".claude" / "projects" / transfer.sanitize(cwd) / f"{SID}.jsonl"
+        only_here = dest.with_suffix("") / "subagents" / "only-here.jsonl"
+        for n, same_transcript in enumerate((False, True), 1):
+            with self.subTest(same_transcript=same_transcript):
+                self.assertEqual(dest.exists(), same_transcript)
+                only_here.parent.mkdir(parents=True, exist_ok=True)
+                only_here.write_text("work")
+                actions = receive()
+                self.assertEqual(len(list(backups.rglob("only-here.jsonl"))), n)
+                self.assertTrue(any("earlier copy" in a for a in actions), actions)
+        self.assertTrue(any("already had this version" in a for a in receive()))
+        self.assertEqual(len(list(backups.iterdir())), 2, "nothing to back up when nothing differs")
+
     def test_a_project_folder_reached_through_a_symlink(self):
         """Claude Code keys conversations by the resolved folder, so that's where it has to go."""
         self.send()
