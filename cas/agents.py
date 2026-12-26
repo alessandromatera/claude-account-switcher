@@ -26,6 +26,7 @@ LIMIT_RE = re.compile(
     r"hit your (?:[\w-]+ )?limit|usage limit reached|limit reached|rate_limit_error",
     re.I,
 )
+WEEKLY_RE = re.compile(r"\b(?:weekly|opus|sonnet) limit", re.I)  # the limits that last until the weekly reset
 # An agent stopped this long before its conversation's last message belongs to an earlier part of
 # it, which went on without it: a handoff doesn't bring it back.
 HANDOFF_WINDOW_S = 3600
@@ -39,6 +40,12 @@ def limit_error(obj: Dict[str, Any]) -> bool:
     if not (obj.get("isApiErrorMessage") or obj.get("type") == "system" or obj.get("error")):
         return False
     return obj.get("error") == "rate_limit" or bool(LIMIT_RE.search(json.dumps(obj)))
+
+
+def limit_window(obj: Dict[str, Any]) -> str:
+    """Which window the limit reported in `obj` belongs to: five_hour or seven_day."""
+    text = json.dumps([obj.get("message"), obj.get("content")])  # not the whole entry: it holds paths too
+    return "seven_day" if WEEKLY_RE.search(text) else "five_hour"
 
 
 def _tail(path: Path, size: int) -> List[Dict[str, Any]]:

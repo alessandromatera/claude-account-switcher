@@ -366,9 +366,10 @@ def choose_session(cfg: Config, cwds: Sequence[str], style: Style) -> Optional[s
     return busy[idx][1] if 0 <= idx < len(busy) else None
 
 
-def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: float) -> bool:
+def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: float) -> Optional[str]:
+    """The window (five_hour | seven_day) whose limit Claude Code last reported in the session, if any."""
     if not session:
-        return False
+        return None
     found = transcript_path(session)
     for f in ([found] if found else [hub_dir() / "projects" / sanitize(c) / f"{session}.jsonl" for c in cwds]):
         if not f.exists():
@@ -378,10 +379,10 @@ def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: fl
                 fh.seek(max(0, f.stat().st_size - 256 * 1024))
                 tail = fh.read().decode("utf-8", "replace").splitlines()[-80:]
         except OSError:
-            return False
+            return None
         from .usage import parse_time
 
-        for line in tail:
+        for line in reversed(tail):
             try:
                 obj = json.loads(line)
             except ValueError:
@@ -392,8 +393,18 @@ def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: fl
             if ts is not None and ts < since:
                 continue
             if agents.limit_error(obj):
-                return True
-    return False
+                return agents.limit_window(obj)
+    return None
+
+
+def limit_hit(e: Effective, reported: Optional[str], settings: Dict[str, Any], now: float) -> Optional[picker.Limit]:
+    """The limit an account is at, by its usage or by what Claude Code reported (usage can read lower)."""
+    lim = picker.limit_of(e, settings)
+    if reported and (lim is None or (reported == "seven_day" and lim.window != reported)):
+        lim = picker.Limit(reported, e.week_resets if reported == "seven_day" else e.five_resets)
+    if lim:
+        lim.seen = now
+    return lim
 
 
 def agents_to_continue(cfg: Config, session: Optional[str], since: Optional[float] = None) -> List[agents.Agent]:
@@ -855,7 +866,8 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
     cwds = cwd_candidates()
     rc = 0
     pending: List[str] = list(prompt)  # one-shot trailing prompt, e.g. "/limit-reset"
-    limited: List[str] = []  # accounts that hit their limit during this run: never hand back to them
+    # accounts that hit their limit during this run: don't hand back to them before it resets
+    limited: Dict[str, picker.Limit] = {}
     reset_offered: List[str] = []  # offer a limit reset at most once per account per run
     sub = bool(claude_args) and claude_args[0] in CLAUDE_SUBCOMMANDS  # `mcp list`: a command, not a session
     if sub and target == "auto":
@@ -894,13 +906,14 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
             return rc
         session = own if own and transcript_path(own) else latest_session(cfg, cwds, since=started - 5)
         snap, _ = refresh(p, cfg.settings)
-        e = effective(snap)
-        if not (picker.exhausted(e, cfg.settings) or transcript_says_limit(session, cwds, started)):
+        now = time.time()
+        hit = limit_hit(effective(snap, now), transcript_says_limit(session, cwds, started), cfg.settings, now)
+        if hit is None:
             return rc
-        if p.name not in limited:
-            limited.append(p.name)
+        limited[p.name] = hit
         rows = gather(cfg)
-        action = decide(cfg, rows, style, p, mode, also_exclude=limited, no_reset_for=reset_offered)
+        action = decide(cfg, rows, style, p, mode, also_exclude=[n for n, x in limited.items() if not x.over(now)],
+                        no_reset_for=reset_offered)
         resume = ["--resume", session] if session else ["--continue"]
         cut = agents_to_continue(cfg, session, since=started - 5) if action.profile else []
         if action.kind in ("switch", "start") and action.profile:
@@ -922,8 +935,7 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
                 pending = agents_prompt(cut, target, style)
             else:
                 return rc
-            if target in limited:
-                limited.remove(target)  # it may have room again after the reset
+            limited.pop(target, None)  # it may have room again after the reset
             continue
         return rc
 
