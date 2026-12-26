@@ -110,3 +110,24 @@ class ScheduleErrorsTest(Base):
             rc, _, err = run("rename", "work", "job")
         self.assertEqual(rc, 1)
         self.assertIn("Input/output error", err)
+
+
+class ResetCountTest(Base):
+    def cache(self, holds, checked_at):
+        data = self.read_json(self.hub_json)
+        data["unusedLimitResetStatusCache"] = {"accountUuid": "acct-hub", "holdsUnusedReset": holds,
+                                               "checkedAt": int(checked_at * 1000)}
+        self.write_json(self.hub_json, data)
+
+    def test_a_newer_yes_or_no_only_replaces_a_count_it_contradicts(self):
+        hub, later = Config.load().hub(), time.time() + 60
+        resets.set_manual(hub, 4)
+        self.cache(True, later)
+        self.assertEqual(resets.best_status(hub).count(), 4, "yes says nothing against 4")
+        self.cache(False, later)
+        self.assertEqual(resets.best_status(hub).has_any(), False, "none left: the 4 were used elsewhere")
+        resets.set_manual(hub, 0)
+        self.assertEqual(resets.best_status(hub).count(), 0)
+        self.cache(True, later)
+        rs = resets.best_status(hub)
+        self.assertEqual((rs.has_any(), rs.count()), (True, None), "a new one was granted since")

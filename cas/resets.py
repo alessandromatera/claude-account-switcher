@@ -278,6 +278,9 @@ def best_status(profile: Profile, now: Optional[float] = None) -> Optional[Reset
     good = [s for s in cands if s.informative]
     if good:
         best = max(good, key=lambda s: s.fetched_at)
+        counted = max((s for s in good if s.count(now) is not None), key=lambda s: s.fetched_at, default=None)
+        if counted is not None and counted.has_any(now) == best.has_any(now):
+            best = counted  # a newer yes/no that agrees with a count adds nothing to it
     elif cands:
         best = max(cands, key=lambda s: s.fetched_at)
     elif feature is not None:
