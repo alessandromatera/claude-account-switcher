@@ -308,6 +308,82 @@ class TwoMachines(unittest.TestCase):
         self.assertEqual(os.path.realpath(fh / "skills" / "tone"),
                          os.path.realpath(self.homes["desktop"] / "code" / "Projects" / "tone"))
 
+    def _linked_skill(self):
+        """A skill folder in code/, linked on both machines; returns the two links."""
+        links = {}
+        for name, h in self.homes.items():
+            (h / "code" / "tone").mkdir()
+            (h / "code" / "tone" / "SKILL.md").write_text(f"on {name}")
+            (h / ".claude" / "skills").mkdir()
+            links[name] = h / ".claude" / "skills" / "tone"
+        links["laptop"].symlink_to(self.homes["laptop"] / "code" / "tone")
+        for name in ("laptop", "desktop", "laptop"):
+            self.sync(name)
+        self.assertTrue(links["desktop"].is_symlink())
+        return links["laptop"], links["desktop"]
+
+    def test_a_deleted_skill_link_stays_deleted_on_both_machines(self):
+        a, b = self._linked_skill()
+        a.unlink()
+        self.sync("laptop")
+        self.assertFalse(a.is_symlink())
+        acts = self.sync("desktop")
+        self.assertTrue(any("skills/tone: link removed" in x for x in acts), acts)
+        self.assertFalse(b.is_symlink())
+        self.assertTrue((self.homes["desktop"] / "code" / "tone" / "SKILL.md").exists(), "only the link goes")
+        self.assertEqual(self.sync("laptop") + self.sync("desktop"), [])
+        base = self.homes["laptop"] / ".claude-accounts" / "shared-base" / "skills-links.json"
+        self.assertEqual(json.loads(base.read_text()), {})
+        b.symlink_to(self.homes["desktop"] / "code" / "tone")  # and can be made again
+        self.sync("desktop")
+        self.sync("laptop")
+        self.assertTrue(a.is_symlink())
+
+    def test_skill_links_this_machine_cannot_have_are_kept_for_the_others(self):
+        a, b = self._linked_skill()
+        (self.homes["laptop"] / "code" / "extra").mkdir()
+        a.with_name("extra").symlink_to(self.homes["laptop"] / "code" / "extra")
+        self.sync("laptop")
+        self.sync("desktop")  # has no code/extra: not linked, and not a deletion either
+        self.sync("laptop")
+        self.assertTrue(a.with_name("extra").is_symlink())
+        # another projects_root, where the link has no path: not a deletion
+        self.settings["projects_root"] = "~/elsewhere"
+        self.sync("desktop")
+        self.settings["projects_root"] = "~/code"
+        self.sync("laptop")
+        self.assertTrue(a.is_symlink())
+
+    def test_a_missing_or_damaged_link_list_deletes_no_links(self):
+        a, b = self._linked_skill()
+        manifest = self.store / "skills-links.json"
+        for text in (None, "{half", "[]"):
+            manifest.unlink() if text is None else manifest.write_text(text)
+            self.sync("laptop")
+            self.assertTrue(a.is_symlink(), text)
+        manifest.unlink()
+        a.unlink()
+        b.unlink()
+        self.sync("desktop")  # gone everywhere: nothing left to remember
+        self.assertEqual(json.loads((self.homes["desktop"] / ".claude-accounts" / "shared-base" /
+                                     "skills-links.json").read_text()), {})
+        b.symlink_to(self.homes["desktop"] / "code" / "tone")
+        self.sync("desktop")
+        self.assertEqual(json.loads(manifest.read_text()), {"tone": "tone"}, "written again from this machine")
+
+    def test_a_link_replaced_by_a_real_skill_keeps_both_project_folders_untouched(self):
+        a, b = self._linked_skill()
+        a.unlink()
+        a.mkdir()
+        (a / "SKILL.md").write_text("now a copy")
+        self.sync("laptop")
+        self.sync("desktop")
+        self.assertFalse(b.is_symlink())
+        self.assertEqual((b / "SKILL.md").read_text(), "now a copy")
+        self.assertEqual((self.homes["desktop"] / "code" / "tone" / "SKILL.md").read_text(), "on desktop")
+        self.sync("laptop")
+        self.assertEqual((a / "SKILL.md").read_text(), "now a copy")
+
     def test_quick_hook_sync_only_touches_that_project(self):
         a = self.mem("laptop")
         other = self.mem("laptop", "Projects/Y")

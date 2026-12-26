@@ -34,7 +34,18 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 from . import hub
-from .config import backups_dir, cas_home, copy_atomic, home, hub_dir, read_json, write_json_atomic, write_text_atomic
+from .config import (
+    Unreadable,
+    backups_dir,
+    cas_home,
+    copy_atomic,
+    home,
+    hub_dir,
+    read_json,
+    read_json_strict,
+    write_json_atomic,
+    write_text_atomic,
+)
 
 SKIP_NAMES = {".DS_Store", "Icon\r", ".dropbox", ".dropbox.attr"}  # Finder and sync-client metadata
 SKIP_DIRS = {"__pycache__", "node_modules", ".git", ".venv"}
@@ -290,29 +301,63 @@ def project_memory_pairs(settings: Dict, store: Path, only_key: Optional[str] = 
     return [(projects / f"{prefix}-{n}" / "memory", mem_store / n, f"memory/{n}") for n in sorted(names)]
 
 
-def sync_skill_links(store: Path, settings: Dict, actions: List[str]) -> None:
+def sync_skill_links(store: Path, base: Path, settings: Dict, actions: List[str]) -> None:
+    """Three-way like the files, with a skill's target relative to projects_root as its content.
+
+    The base lists only links this machine had in common with the shared folder, so one whose
+    project isn't here (never linked) doesn't look deleted.
+    """
     root = projects_root(settings)
     root_real = Path(os.path.realpath(root))
-    manifest_path = store / "skills-links.json"
-    manifest = read_json(manifest_path, {}) or {}
     skills = hub_dir() / "skills"
-    changed = False
-    if skills.is_dir():
-        for e in skills.iterdir():
-            if e.is_symlink():
-                target = Path(os.path.realpath(e))
-                if root_real in target.parents and manifest.get(e.name) != str(target.relative_to(root_real)):
-                    manifest[e.name] = str(target.relative_to(root_real))
-                    changed = True
-    for name, rel in manifest.items():
-        link = skills / name
-        target = root / rel
-        if not link.exists() and not link.is_symlink() and target.exists():
+    manifest_path, base_path = store / "skills-links.json", base / "skills-links.json"
+    try:
+        shared = read_json_strict(manifest_path)
+    except Unreadable:
+        shared = False
+    if not (shared is None or isinstance(shared, dict)) or (store / ".skills-links.json.icloud").exists():
+        actions.append(f"skills: {manifest_path} can't be read; links skipped (if that lasts, delete it: "
+                       "cas writes it again)")
+        return
+    saved = read_json(base_path, {})
+    # Without a list in the shared folder (yet), nothing there was deleted.
+    known = saved if isinstance(saved, dict) and shared is not None else {}
+    here: Dict[str, Optional[str]] = {}
+    for e in skills.iterdir() if skills.is_dir() else ():
+        if e.is_symlink():
+            target = Path(os.path.realpath(e))
+            here[e.name] = str(target.relative_to(root_real)) if root_real in target.parents else None
+    links, agreed = dict(shared or {}), {}
+    for name in sorted({*here, *links, *known}):
+        mine, theirs, old = here.get(name), links.get(name), known.get(name)
+        link, target = skills / name, root / theirs if theirs else None
+        if name in here and mine is None:  # points outside projects_root: this machine's own business
+            if old:
+                agreed[name] = old
+        elif mine == theirs:
+            if mine:
+                agreed[name] = mine
+        elif mine == old and theirs is None:
+            actions.append(f"skills/{name}: link removed, as on the other machine (it pointed to {os.readlink(link)})")
+            link.unlink()
+        elif theirs == old and mine is None:
+            del links[name]
+            actions.append(f"skills/{name}: link removal shared")
+        elif mine is not None and mine != old:  # new or changed here
+            links[name] = agreed[name] = mine
+        elif target is not None and target.exists() and (mine or not link.exists()):  # new or changed there
+            if mine:
+                link.unlink()
             skills.mkdir(parents=True, exist_ok=True)
             os.symlink(str(target), str(link))
             actions.append(f"skills/{name}: linked to {target}")
-    if changed:
-        write_json_atomic(manifest_path, manifest, 0o644)
+            agreed[name] = theirs
+        elif mine:
+            agreed[name] = mine  # its new target isn't on this machine (yet)
+    if links != (shared or {}):
+        write_json_atomic(manifest_path, links, 0o644)
+    if agreed != saved:
+        write_json_atomic(base_path, agreed, 0o600)  # last, so an interrupted sync never reads as a deletion
 
 
 STORE_MARKER = "store.json"
@@ -386,9 +431,10 @@ def sync(settings: Dict, quick: bool = False, only_key: Optional[str] = None, wa
         if not quick:
             for area in ("agents", "commands"):
                 sync_tree(hub_dir() / area, store / area, base / area, area, actions)
+            # Links first: a skill that is no longer a link must not be written through it.
+            sync_skill_links(store, base, settings, actions)
             sync_tree(hub_dir() / "skills", store / "skills", base / "skills", "skills", actions,
                       exclude_top=SKILLS_EXCLUDE)
-            sync_skill_links(store, settings, actions)
         from . import resetlog  # recorded limit resets travel with the shared folder too
 
         resetlog.publish()
