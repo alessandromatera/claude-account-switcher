@@ -50,7 +50,8 @@ from .config import (
     write_text_atomic,
 )
 from .current import get_current, set_current
-from .transcripts import read_entries, project_dir
+from .transcripts import project_dir, read_entries
+from .ui import Style, age, choose, confirm, make_style, rel, table, when
 from .usage import (
     FIVE_HOURS,
     Effective,
@@ -81,91 +82,6 @@ CARRY_FLAGS_MULTI = {"--add-dir"}
 
 # --------------------------------------------------------------------------- output helpers
 
-class Style:
-    def __init__(self, enabled: bool):
-        self.on = enabled
-
-    def c(self, code: str, s: str) -> str:
-        return f"\033[{code}m{s}\033[0m" if self.on else s
-
-    def dim(self, s: str) -> str:
-        return self.c("2", s)
-
-    def bold(self, s: str) -> str:
-        return self.c("1", s)
-
-    def warn(self, s: str) -> str:
-        return self.c("33", s)
-
-    def bad(self, s: str) -> str:
-        return self.c("31", s)
-
-    def good(self, s: str) -> str:
-        return self.c("32", s)
-
-    def left(self, left: Optional[float], s: str) -> str:
-        if left is None:
-            return self.dim(s)
-        return self.c("32" if left > 40 else ("33" if left > 15 else "31"), s)
-
-
-def make_style(plain: bool = False) -> Style:
-    return Style(not plain and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
-
-
-ANSI_RE = re.compile(r"\033\[[0-9;]*m")
-
-
-def vlen(s: str) -> int:
-    return len(ANSI_RE.sub("", s))
-
-
-def table(rows: List[List[str]], gap: int = 2) -> str:
-    widths = [max(vlen(r[i]) for r in rows) for i in range(len(rows[0]))]
-    out = []
-    for r in rows:
-        out.append((" " * gap).join(cell + " " * (widths[i] - vlen(cell)) for i, cell in enumerate(r)).rstrip())
-    return "\n".join(out)
-
-
-def when(ts: Optional[float], now: Optional[float] = None) -> str:
-    if not ts:
-        return "-"
-    now = time.time() if now is None else now
-    lt, ln = time.localtime(ts + 30), time.localtime(now)  # to the nearest minute
-    if lt.tm_yday == ln.tm_yday and lt.tm_year == ln.tm_year:
-        return time.strftime("%H:%M", lt)
-    if ts - now < 6 * 86400:
-        return time.strftime("%a %H:%M", lt)
-    return time.strftime("%b %d", lt).replace(" 0", " ")
-
-
-def rel(ts: Optional[float], now: Optional[float] = None) -> str:
-    if not ts:
-        return ""
-    now = time.time() if now is None else now
-    d = int(ts - now)
-    if d <= 60:
-        return "now"
-    h, m = divmod(d // 60, 60)
-    if h >= 48:
-        return f"in {h // 24}d"
-    return f"in {h}h{m:02d}m" if h else f"in {m}m"
-
-
-def age(sec: Optional[float]) -> str:
-    if sec is None:
-        return "no data"
-    sec = int(sec)
-    if sec < 90:
-        return f"{sec}s ago"
-    if sec < 5400:
-        return f"{sec // 60}m ago"
-    if sec < 172800:
-        return f"{sec // 3600}h ago"
-    return f"{sec // 86400}d ago"
-
-
 def die(msg: str, code: int = 1) -> int:
     print(f"cas: {msg}", file=sys.stderr)
     return code
@@ -173,17 +89,6 @@ def die(msg: str, code: int = 1) -> int:
 
 def damaged_file(e: Unreadable) -> str:
     return f"can't read {e}. Nothing was written to it: repair it, or restore it from a backup"
-
-
-def confirm(question: str, default: bool = False) -> bool:
-    if not sys.stdin.isatty():
-        return default
-    hint = "[Y/n]" if default else "[y/N]"
-    try:
-        ans = input(f"{question} {hint} ").strip().lower()
-    except EOFError:
-        return default
-    return default if not ans else ans in ("y", "yes", "s", "si", "sì")
 
 
 # --------------------------------------------------------------------------- data gathering
@@ -350,18 +255,9 @@ def choose_session(cfg: Config, cwds: Sequence[str], style: Style) -> Optional[s
                             "Pick another with --session <id>."))
         return recent[0][1]
     print("Conversations in this directory:")
-    for i, (m, sid, path) in enumerate(busy, 1):
-        live = style.warn(" · open right now?") if now - m < 90 else ""
-        print(f"  [{i}] {sid[:8]}  {age(now - m):>8}  {first_prompt(path)}{live}")
-    try:
-        ans = input("Which one? (Enter = 1): ").strip()
-    except EOFError:
-        ans = ""
-    try:
-        idx = int(ans) - 1 if ans else 0
-    except ValueError:
-        return None
-    return busy[idx][1] if 0 <= idx < len(busy) else None
+    idx = choose([f"{sid[:8]}  {age(now - m):>8}  {first_prompt(path)}" +
+                  (style.warn(" · open right now?") if now - m < 90 else "") for m, sid, path in busy])
+    return None if idx is None else busy[idx][1]
 
 
 def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: float) -> Optional[str]:
@@ -694,17 +590,9 @@ def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile
             print(f"  - {label}")
         return Action("wait")
     print()
-    for i, (_, label) in enumerate(menu.options):
-        print(f"  [{i + 1}] {label}{style.good(' (recommended)') if i == menu.recommended else ''}")
-    try:
-        ans = input(f"Choose 1-{len(menu.options)} (Enter = {menu.recommended + 1}): ").strip()
-    except EOFError:
-        ans = ""
-    try:
-        idx = int(ans) - 1 if ans else menu.recommended
-    except ValueError:
-        return Action("wait")
-    return menu.options[idx][0] if 0 <= idx < len(menu.options) else Action("wait")
+    idx = choose([label + (style.good(" (recommended)") if i == menu.recommended else "")
+                  for i, (_, label) in enumerate(menu.options)], f"Choose 1-{len(menu.options)}", menu.recommended)
+    return Action("wait") if idx is None else menu.options[idx][0]
 
 
 # --------------------------------------------------------------------------- running claude
@@ -1298,17 +1186,8 @@ def choose_package(cfg: Config, pkgs: List[transfer.Package], style: Style) -> O
         return cands[0]
     now = time.time()
     print("Conversations sent from your other machines" + (" for this folder:" if mine else ":"))
-    for i, p in enumerate(cands, 1):
-        print(f"  [{i}] {describe_package(cfg, p, now)}")
-    try:
-        ans = input("Which one? (Enter = 1): ").strip()
-    except EOFError:
-        ans = ""
-    try:
-        idx = int(ans) - 1 if ans else 0
-    except ValueError:
-        return None
-    return cands[idx] if 0 <= idx < len(cands) else None
+    idx = choose([describe_package(cfg, p, now) for p in cands])
+    return None if idx is None else cands[idx]
 
 
 def cmd_receive(args: argparse.Namespace) -> int:
@@ -2194,12 +2073,12 @@ def git_version(src: Path) -> Optional[str]:
 def install_differs(src: Path, dest: Path) -> List[str]:
     """Source files the installed copy lacks or has in another version."""
     out = []
-    for rel in source_files(src):
+    for name in source_files(src):
         try:
-            if not (dest / rel).is_file() or (src / rel).read_bytes() != (dest / rel).read_bytes():
-                out.append(str(rel))
+            if not (dest / name).is_file() or (src / name).read_bytes() != (dest / name).read_bytes():
+                out.append(str(name))
         except OSError:
-            out.append(str(rel))
+            out.append(str(name))
     return out
 
 
@@ -2253,12 +2132,12 @@ def cmd_install(_args: argparse.Namespace) -> int:
         return subprocess.call([shutil.which("python3") or sys.executable, str(origin / "bin" / "cas"), "install"])
     files = source_files(src)
     try:
-        for rel in files:  # each file replaced whole, so none is ever half-written; the entry point last
-            out = dest / rel
+        for name in files:  # each file replaced whole, so none is ever half-written; the entry point last
+            out = dest / name
             out.parent.mkdir(parents=True, exist_ok=True)
             tmp = out.with_name(f".{out.name}.tmp")
-            shutil.copyfile(src / rel, tmp)  # not copy2: a new mtime makes Python recompile it
-            os.chmod(tmp, 0o755 if rel.parts[0] == "bin" else 0o644)
+            shutil.copyfile(src / name, tmp)  # not copy2: a new mtime makes Python recompile it
+            os.chmod(tmp, 0o755 if name.parts[0] == "bin" else 0o644)
             os.replace(tmp, out)
         for old in (dest / "cas").glob("*.py"):
             if Path("cas") / old.name not in files:

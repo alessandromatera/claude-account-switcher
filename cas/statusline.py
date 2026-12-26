@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import agents as subagents
 from . import keychain, picker, resets
 from .config import Config, Profile
+from .ui import left_color, when
 from .usage import (
     best_snapshot,
     change_state,
@@ -65,20 +66,9 @@ def _c(code: str, s: str) -> str:
     return f"\033[{code}m{s}\033[0m"
 
 
-def _left_color(left: float) -> str:
-    return "32" if left > 40 else ("33" if left > 15 else "31")
-
-
-def _when(ts: float, now: float) -> str:
-    """`14:20` today, `Fri 22:00` later in the week."""
-    from .cli import when  # cli imports this module lazily: no cycle
-
-    return when(ts, now)
-
-
 def _low(left: float) -> str:
     """Dim while there is plenty left, coloured once it runs low."""
-    return _left_color(left) if left <= 40 else "2"
+    return left_color(left) if left <= 40 else "2"
 
 
 def _week(e: Any, now: float, c: Any) -> Optional[str]:
@@ -86,7 +76,7 @@ def _week(e: Any, now: float, c: Any) -> Optional[str]:
     if e.week_pct is None:
         return None
     wl = max(0.0, 100 - e.week_pct)
-    return c(_low(wl), f"wk {wl:.0f}%" + (f" ↻{_when(e.week_resets, now)}" if e.week_resets else ""))
+    return c(_low(wl), f"wk {wl:.0f}%" + (f" ↻{when(e.week_resets, now)}" if e.week_resets else ""))
 
 
 def _tokens(n: float) -> str:
@@ -129,7 +119,7 @@ def _room(cfg: Config, e: Any, now: float, c: Any, mark: str = "") -> str:
     else:
         left = max(0.0, 100 - e.five_pct)
         out = c("2", " ") + c(_low(left), f"5h {left:.0f}%" +
-                              (f" ↻{_when(e.five_resets, now)}" if e.five_resets else ""))
+                              (f" ↻{when(e.five_resets, now)}" if e.five_resets else ""))
     wk = _week(e, now, c)
     if wk:
         out += c("2", " · ") + wk
@@ -261,8 +251,8 @@ def render(cfg: Config, p: Optional[Profile], now: Optional[float] = None, color
         parts.append(c("2", "5h ?"))
     else:
         left = max(0.0, 100 - e.five_pct)
-        txt = f"5h {left:.0f}% left" + (f" ↻{_when(e.five_resets, now)}" if e.five_resets else "")
-        parts.append(c(_left_color(left), txt))
+        txt = f"5h {left:.0f}% left" + (f" ↻{when(e.five_resets, now)}" if e.five_resets else "")
+        parts.append(c(left_color(left), txt))
     wk = _week(e, now, c)
     if wk:
         parts.append(wk)
@@ -293,7 +283,7 @@ def render(cfg: Config, p: Optional[Profile], now: Optional[float] = None, color
             line += " │ " + c("31", "all accounts at limit")
         else:
             soon = min((x.five_resets for _, x in items if x.five_resets), default=None)
-            line += " │ " + c("31", "all accounts at limit" + (f" · first reset {_when(soon, now)}" if soon else ""))
+            line += " │ " + c("31", "all accounts at limit" + (f" · first reset {when(soon, now)}" if soon else ""))
     elif outside is not None:
         line += " │ " + c("33", f"⚠ opened outside cas, which is on {outside.name} → exit, then: {fix}")
     elif running:

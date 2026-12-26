@@ -9,11 +9,11 @@ so they come next, lowest weekly usage first. Accounts over the thresholds are s
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .config import Profile
+from .ui import hhmm
 from .usage import Effective
 
 TIER_OPEN = 0      # open window with headroom: use it before it resets
@@ -53,10 +53,6 @@ class Blocked:
     until: Optional[float]
 
 
-def _hhmm(ts: Optional[float]) -> str:
-    return time.strftime("%H:%M", time.localtime(ts + 30)) if ts else "?"  # to the nearest minute
-
-
 def rank(items: Sequence[Tuple[Profile, Effective]], settings: Dict[str, Any],
          exclude: Iterable[str] = (), prefer: Optional[str] = None) -> Tuple[List[Choice], List[Blocked]]:
     thr = float(settings.get("switch_threshold", 90))
@@ -81,7 +77,7 @@ def rank(items: Sequence[Tuple[Profile, Effective]], settings: Dict[str, Any],
         stay = 0 if p.name == prefer else 1
         if e.window == "active" and e.five_pct is not None and (thr - e.five_pct) >= min_head:
             key = (TIER_OPEN, round(e.five_resets / 60) if e.five_resets else float("inf"), stay, week, order)
-            reason = f"open window, {100 - e.five_pct:.0f}% left, resets {_hhmm(e.five_resets)}"
+            reason = f"open window, {100 - e.five_pct:.0f}% left, resets {hhmm(e.five_resets)}"
             tier = TIER_OPEN
         elif e.window == "idle":
             key = (TIER_IDLE, week, stay, order)
@@ -93,7 +89,7 @@ def rank(items: Sequence[Tuple[Profile, Effective]], settings: Dict[str, Any],
             tier = TIER_UNKNOWN
         else:
             key = (TIER_LOW, e.five_pct or 0.0, order)
-            reason = f"only {100 - (e.five_pct or 0):.0f}% left, resets {_hhmm(e.five_resets)}"
+            reason = f"only {100 - (e.five_pct or 0):.0f}% left, resets {hhmm(e.five_resets)}"
             tier = TIER_LOW
         choices.append((key, Choice(p, e, tier, reason)))
 

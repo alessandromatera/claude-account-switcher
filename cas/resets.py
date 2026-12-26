@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from . import resetlog
 from .config import Profile, read_json
+from .ui import day_or_time
 from .usage import load_state, parse_time, update_state
 
 KIND_NAMES = {"session": "5-hour reset", "weekly": "weekly reset", "full": "full reset"}
@@ -129,9 +130,9 @@ class ResetStatus:
             for kind in sorted({g.kind for g in grants}):
                 n = sum(g.left for g in grants if g.kind == kind)
                 parts.append(f"{n} {KIND_NAMES.get(kind, kind)}" + ("s" if n > 1 else ""))
-            exp = (f" · use by {_when(first.ends_at, now)}" if first.ends_at else "") + \
+            exp = (f" · use by {day_or_time(first.ends_at, now)}" if first.ends_at else "") + \
                 (" (as you recorded them)" if self.source == "manual" else "")
-            return (f"{sum(g.left for g in grants)}" + (f" ↦{_when(first.ends_at, now)}" if first.ends_at else "")) \
+            return (f"{sum(g.left for g in grants)}" + (f" ↦{day_or_time(first.ends_at, now)}" if first.ends_at else "")) \
                 if short else ", ".join(parts) + exp
         if self.count(now) == 0:
             return "0" if short else "none left"
@@ -141,15 +142,6 @@ class ResetStatus:
             return "0" if short else "none"
         return "?" if short else ("unknown to cas: see claude.ai → Settings → Usage, then record them "
                                   "with `cas reset <profile> --set N`")
-
-
-def _when(ts: Optional[float], now: float) -> str:
-    if not ts:
-        return "?"
-    lt = time.localtime(ts)
-    if ts - now < 20 * 3600 and lt.tm_yday == time.localtime(now).tm_yday:
-        return time.strftime("%H:%M", lt)
-    return time.strftime("%b %d", lt).replace(" 0", " ")
 
 
 def _kind(g: Dict[str, Any]) -> str:
