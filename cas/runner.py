@@ -90,7 +90,8 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
         if p.model and not sub and not has_flag(args, "--model"):
             args = ["--model", p.model] + args
         opening, pending = extra + pending, []
-        if opening[:1] and opening[0].startswith("/limit-reset"):
+        resetting = bool(opening) and opening[0].startswith("/limit-reset")
+        if resetting:
             # claude takes one message, the first: before yours, and before a flag that would swallow it
             mine = message_in(args)
             if mine:
@@ -119,7 +120,9 @@ def run_loop(cfg: Config, target: str, claude_args: List[str], mode: str, style:
         if mode == "off" or sub:
             return rc
         session = own if own and transcript_path(own) else latest_session(cfg, cwds, since=started - 5)
-        snap, _ = refresh(p, cfg.settings)
+        # after a reset even a recent reading may be from before it
+        ask = resetting and cfg.settings.get("live_usage") != "never"
+        snap, _ = refresh(p, cfg.settings, live=True if ask else None)
         now = time.time()
         hit = limit_hit(effective(snap, now), transcript_says_limit(session, cwds, started), cfg.settings, now)
         if hit is None:

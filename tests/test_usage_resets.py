@@ -213,6 +213,23 @@ class SourcesTest(IsolatedHome):
         self.assertTrue(usage.record_snapshot(hub.name, late))
         self.assertEqual(usage.best_snapshot(hub).source, "live")
 
+    def test_status_line_shows_a_weekly_reset_that_keeps_the_same_windows(self):
+        """Usage only grows, so a week that went down while the 5 hours didn't is no old reading."""
+        hub = Config.load().hub()
+        resets.set_manual(hub, 4, "full")
+        t = time.time()
+
+        def rec(dt, src, pct5, pct7):
+            return usage.record_snapshot(hub.name, usage.Snapshot(
+                t + dt, src, usage.Window(pct5, t + 7200), usage.Window(pct7, t + 4 * 86400), "acct-hub"))
+
+        rec(10, "statusline", 40, 98)
+        self.assertFalse(rec(20, "statusline", 30, 90), "an idle session's old numbers")
+        self.assertTrue(rec(30, "statusline", 40, 3))
+        self.assertFalse(rec(40, "statusline", 30, 90))
+        self.assertEqual(usage.best_snapshot(hub).seven_day.pct, 3)
+        self.assertEqual(resets.best_status(hub).count(), 3)
+
     def test_status_line_corrects_the_reset_time_a_ping_guessed(self):
         hub = Config.load().hub()
         t = time.time()

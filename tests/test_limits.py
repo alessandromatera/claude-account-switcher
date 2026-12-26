@@ -221,6 +221,25 @@ class UseResetTest(LimitBase):
         self.assertEqual(self.handoff(), ("default", ["--resume", "s1", "/limit-reset full"], "ask"))
         self.web.assert_not_called()
 
+    def test_usage_is_asked_again_after_a_limit_reset(self):
+        """The last reading can be a minute old and from before the reset: "at its limit" again."""
+        self.claude_has_limit_reset()
+        after = []
+
+        def fetch(p, **_):
+            if after:
+                self.reading(p.name, 0, 5 * HOUR)
+            return usage.best_snapshot(p), None
+        self.enter(patch_cas("fetch_live", fetch))
+        self.cfg.settings["live_usage"] = "auto"
+
+        def session(_):
+            self.reading("default", 100, HOUR, at=time.time())
+            after.append(1)
+        starts, out = self.loop(self.cfg, [session], target="auto", answers=["1", "9"])
+        self.assertIn("/limit-reset full", starts[0][1])
+        self.assertNotIn("default reached its", out)
+
     def test_limit_reset_comes_before_the_message_you_gave(self):
         """`claude` takes its first message and drops the rest: yours went to an account at its limit."""
         self.claude_has_limit_reset()

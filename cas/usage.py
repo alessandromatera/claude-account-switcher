@@ -192,6 +192,7 @@ def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
     idle reports this morning's usage as if it were now. Within a window usage only grows, unless
     a limit reset was used, and the status line alone can't tell the two apart: a reading that
     went down is dropped, and the usage endpoint says which it was (statusline.refresh_usage).
+    One case is clear: any use counts in both windows, so if only the week went down, it was reset.
     """
     if old.account_uuid and snap.account_uuid and old.account_uuid != snap.account_uuid:
         return False
@@ -202,6 +203,9 @@ def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
         return False  # the window the ping opened: its end was only a guess (now + 5h)
     if o5 is not None and n5 is not None and abs(n5 - o5) >= 120:
         return n5 < o5  # windows follow each other: the later one is the newer reading
+    o_pct, n_pct = old.five_hour.pct, snap.five_hour.pct
+    if o5 is not None and o_pct is not None and n_pct is not None and n_pct >= o_pct and reset_used(old, snap):
+        return False
     for o, n in ((old.five_hour, snap.five_hour), (old.seven_day, snap.seven_day)):
         if o.resets_at is None or n.resets_at is None:
             continue
