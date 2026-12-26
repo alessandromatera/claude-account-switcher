@@ -165,6 +165,40 @@ class SourcesTest(IsolatedHome):
         self.assertEqual(resets.best_status(hub).count(), 3)
         self.assertEqual(usage.best_snapshot(hub).seven_day.pct, 1, "stale readings are not recorded")
 
+    def test_idle_session_repeating_old_numbers_is_not_a_reset(self):
+        """Regression (Claude Code 2.1.355): an idle session's status line runs again when a window
+        resets, with the 5-hour entry gone and the week as it was hours ago. That was recorded as
+        usage falling, i.e. a reset, and every true reading of the open window was then refused."""
+        hub = Config.load().hub()
+        resets.set_manual(hub, 4, "full")
+        t = time.time()
+        w5, week = t + 2 * 3600, t + 3 * 86400
+
+        def rec(dt, src, five, pct7):
+            return usage.record_snapshot(hub.name, usage.Snapshot(t + dt, src, usage.Window(*five),
+                                                                   usage.Window(pct7, week), "acct-hub"))
+        self.assertTrue(rec(10, "statusline", (60, w5), 37))
+        self.assertFalse(rec(20, "statusline", (None, None), 17), "idle since an earlier window")
+        self.assertFalse(rec(30, "statusline", (20, w5), 25), "idle since earlier in this window")
+        self.assertFalse(rec(35, "statusline", (90, t - 60), 30), "a window that ended")
+        self.assertTrue(rec(40, "statusline", (68, w5), 39))
+        self.assertEqual(resets.best_status(hub).count(), 4)
+        self.assertEqual(usage.best_snapshot(hub).five_hour.pct, 68)
+        self.assertTrue(rec(6 * 3600, "statusline", (3, w5 + 5 * 3600), 40), "the next window")
+
+    def test_live_reading_repairs_a_window_wrongly_taken_for_cleared(self):
+        hub = Config.load().hub()
+        t = time.time()
+        w5, week = t + 2 * 3600, usage.Window(39, t + 3 * 86400)
+        usage.update_state(hub.name, reset_windows=[w5])
+
+        def snap(dt, src):
+            return usage.Snapshot(t + dt, src, usage.Window(68, w5), week, "acct-hub")
+
+        self.assertFalse(usage.record_snapshot(hub.name, snap(1, "statusline")))
+        self.assertTrue(usage.record_snapshot(hub.name, snap(2, "live")))
+        self.assertTrue(usage.record_snapshot(hub.name, snap(3, "statusline")))
+
     def test_reading_before_the_endpoint_counted_a_ping_is_dropped(self):
         hub = Config.load().hub()
         t = time.time()
@@ -178,6 +212,36 @@ class SourcesTest(IsolatedHome):
         late = usage.Snapshot(t + usage.PING_SETTLE_S + 1, "live", usage.Window(None, None), week, "acct-hub")
         self.assertTrue(usage.record_snapshot(hub.name, late))
         self.assertEqual(usage.best_snapshot(hub).source, "live")
+
+    def test_status_line_shows_a_weekly_reset_that_keeps_the_same_windows(self):
+        """Usage only grows, so a week that went down while the 5 hours didn't is no old reading."""
+        hub = Config.load().hub()
+        resets.set_manual(hub, 4, "full")
+        t = time.time()
+
+        def rec(dt, src, pct5, pct7):
+            return usage.record_snapshot(hub.name, usage.Snapshot(
+                t + dt, src, usage.Window(pct5, t + 7200), usage.Window(pct7, t + 4 * 86400), "acct-hub"))
+
+        rec(10, "statusline", 40, 98)
+        self.assertFalse(rec(20, "statusline", 30, 90), "an idle session's old numbers")
+        self.assertTrue(rec(30, "statusline", 40, 3))
+        self.assertFalse(rec(40, "statusline", 30, 90))
+        self.assertEqual(usage.best_snapshot(hub).seven_day.pct, 3)
+        self.assertEqual(resets.best_status(hub).count(), 3)
+
+    def test_status_line_corrects_the_reset_time_a_ping_guessed(self):
+        hub = Config.load().hub()
+        t = time.time()
+        week = usage.Window(50, t + 4 * 86400)
+
+        def rec(dt, src, pct, r5):
+            return usage.record_snapshot(hub.name, usage.Snapshot(t + dt, src, usage.Window(pct, r5), week, "acct-hub"))
+
+        rec(0, "ping", 0, t + 5 * 3600)
+        self.assertFalse(rec(5, "statusline", 80, t - 60), "the window before the ping")
+        self.assertTrue(rec(60, "statusline", 20, t + 5 * 3600 - 420), "the server's window ends a bit earlier")
+        self.assertEqual(usage.best_snapshot(hub).five_hour.pct, 20)
 
     def test_weekly_only_reset_with_same_window_counts_once(self):
         hub = Config.load().hub()

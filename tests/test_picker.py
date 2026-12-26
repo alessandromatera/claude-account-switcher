@@ -2,7 +2,7 @@ import time
 import unittest
 from unittest import mock
 
-from cas import picker
+from cas import picker, ui
 from cas.config import DEFAULT_SETTINGS, Profile
 from cas.usage import Effective
 
@@ -44,7 +44,7 @@ class PickerTest(unittest.TestCase):
         self.assertEqual(self.names(items, prefer="work")[0], ["work", "gmail"])
         a.five_resets = at - 600  # really sooner: the rule wins over staying
         self.assertEqual(self.names(items, prefer="work")[0], ["gmail", "work"])
-        self.assertEqual(picker._hhmm(at - 0.19), picker._hhmm(at), "shown as the same minute")
+        self.assertEqual(ui.hhmm(at - 0.19), ui.hhmm(at), "shown as the same minute")
 
     def test_thresholds_block(self):
         items = [(Profile("full"), active(95, 1)), (Profile("weekly"), active(10, 3, week=99)),

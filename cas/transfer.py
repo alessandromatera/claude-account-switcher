@@ -33,15 +33,12 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .config import backups_dir, cas_home, copy_atomic, home, hub_dir, read_json, write_json_atomic
+from .config import cas_home, copy_atomic, home, hub_dir, new_backup, read_json, write_json_atomic
+from .transcripts import read_entries, project_dir, sanitize
 
 SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
 TOPS = ("conversation.jsonl", "conversation", "file-history", "todos")  # what an archive may hold
 REWRITE_SUFFIXES = (".jsonl", ".json")  # in conversation*/ and todos/: files that hold paths
-
-
-def sanitize(path: str) -> str:
-    return re.sub(r"[^a-zA-Z0-9]", "-", path)
 
 
 def handoffs_dir(settings: Dict[str, Any]) -> Optional[Path]:
@@ -61,30 +58,10 @@ def _sha(path: Path) -> str:
 
 # --------------------------------------------------------------------------- reading a transcript
 
-def _entries(path: Path, tail: Optional[int] = None) -> List[Dict[str, Any]]:
-    with open(path, "rb") as fh:
-        if tail is not None:
-            end = fh.seek(0, 2)
-            fh.seek(max(0, end - tail))
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    if tail is not None and len(lines) > 1:
-        lines = lines[1:]  # may start mid-line
-    out = []
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
-
-
 def transcript_cwd(path: Path) -> Optional[str]:
     """The folder the conversation last ran in, as Claude Code recorded it."""
     for tail in (256 * 1024, None):
-        entries = _entries(path, tail)
-        for obj in reversed(entries):
+        for obj in reversed(read_entries(path, tail)):
             if isinstance(obj.get("cwd"), str) and obj["cwd"].startswith("/"):
                 return obj["cwd"]
         if tail is None or path.stat().st_size <= tail:
@@ -328,10 +305,15 @@ def _members(tar: tarfile.TarFile) -> List[tarfile.TarInfo]:
     return out
 
 
+def _files(folder: Path) -> Dict[str, bytes]:
+    return {f.relative_to(folder).as_posix(): f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+
+
 def _backup(transcript: Path, session: str) -> Path:
-    dst = backups_dir() / "conversations" / f"{session}-{time.strftime('%Y%m%d-%H%M%S')}"
-    dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(transcript, dst / transcript.name)
+    dst = new_backup(f"conversations/{session}")
+    dst.mkdir()
+    if transcript.exists():
+        shutil.copy2(transcript, dst / transcript.name)
     folder = transcript.with_suffix("")
     if folder.is_dir():
         shutil.copytree(folder, dst / folder.name, symlinks=True)
@@ -347,7 +329,7 @@ def unpack(settings: Dict[str, Any], pkg: Package, cwd: str) -> Tuple[Path, List
         raise ValueError(problem)
     session = pkg.session
     here = os.path.realpath(cwd)
-    project = hub_dir() / "projects" / sanitize(here)
+    project = project_dir(here)
     dest = project / f"{session}.jsonl"
     # The project folder, its key in Claude Code's paths (…/projects/-Users-alice-code-X/memory), then home.
     pairs: List[Tuple[str, str]] = []
@@ -379,17 +361,16 @@ def unpack(settings: Dict[str, Any], pkg: Package, cwd: str) -> Tuple[Path, List
         incoming = tmp / "conversation.jsonl"
         if not incoming.is_file():
             raise ValueError("the archive has no transcript")
-        if dest.exists():
-            if dest.read_bytes() == incoming.read_bytes():
-                actions.append("this machine already had this version of it")
-            else:
-                actions.append(f"this machine's earlier copy of it went to {_backup(dest, session)}")
+        folder, local = tmp / "conversation", dest.with_suffix("")
+        new_folder = folder.is_dir() and not (local.is_dir() and _files(local) == _files(folder))
+        if (dest.exists() and dest.read_bytes() != incoming.read_bytes()) or (new_folder and local.exists()):
+            actions.append(f"this machine's earlier copy of it went to {_backup(dest, session)}")
+        elif dest.exists():
+            actions.append("this machine already had this version of it")
         if fix:
             actions.append(f"paths moved from {pkg.cwd} to {here}")
         project.mkdir(parents=True, exist_ok=True)
-        folder = tmp / "conversation"
-        if folder.is_dir():
-            local = dest.with_suffix("")
+        if new_folder:
             if local.exists():
                 shutil.rmtree(local)
             shutil.copytree(folder, local)

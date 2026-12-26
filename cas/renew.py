@@ -8,7 +8,7 @@ platform.claude.com), with the result saved where Claude Code keeps the login, i
 
 Renewing also replaces the refresh token: the old one stops working. Two renewals at once
 would leave one side with a dead login, so cas renews only when no Claude Code session is
-running on the account, and while it holds Claude Code's own lock for saving a login. Tokens
+running on the account, and while it holds Claude Code's own locks for renewing and saving one. Tokens
 are never printed or logged; `security` gets the login on stdin, as Claude Code passes it.
 """
 
@@ -20,11 +20,12 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from calendar import timegm
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from . import __version__, keychain
-from .config import Profile, cas_home, keychain_account, read_json, write_json_atomic
+from .config import Profile, keychain_account, logs_dir, read_json, write_json_atomic
 
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"  # Claude Code's
@@ -99,24 +100,44 @@ def write_store(profile: Profile, where: str, data: Dict[str, Any]) -> bool:
 
 # --------------------------------------------------------------------------- renewing
 
-def claude_running(config_dir: Path) -> Optional[bool]:
-    """Whether a Claude Code session runs on this config dir, from `<dir>/sessions/<pid>.json`.
+def _started(text: str) -> float:
+    return float(timegm(time.strptime(text, "%a %b %d %H:%M:%S %Y")))
+
+
+def session_alive(entry: Dict[str, Any]) -> bool:
+    """Whether the Claude Code that wrote this `sessions/<pid>.json` still runs. Its pid alone doesn't say:
+    after a crash or a restart another program can have it, so when that started has to match too.
+    Raises KeyError, TypeError or ValueError for an entry without a pid."""
+    pid = int(entry["pid"])
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass  # alive, but not ours to signal
+    try:  # Claude Code records what this same command answers
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        return abs(_started(entry["procStart"]) - _started(r.stdout.strip())) <= 2
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return True  # can't tell (an older Claude Code doesn't record it): the pid has to do
+
+
+def claude_running(config_dir: Path, session: Optional[str] = None) -> Optional[bool]:
+    """Whether a Claude Code session (this one, if given) runs on this config dir, from `<dir>/sessions/<pid>.json`.
     None when it can't tell (a Claude Code too old to keep that registry)."""
     reg = config_dir / "sessions"
     if not reg.is_dir():
         return None
     for f in reg.glob("*.json"):
         try:
-            pid = int(json.loads(f.read_text())["pid"])
+            entry = json.loads(f.read_text())
+            if session is not None and entry["sessionId"] != session:
+                continue
+            if session_alive(entry):
+                return True
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            continue  # left behind by a Claude Code that is gone
-        except OSError:
-            pass  # alive, but not ours to signal
-        return True
     return False
 
 
@@ -127,7 +148,7 @@ def expired(oauth: Dict[str, Any], now: float, margin: float = 60) -> bool:
 
 def _log(profile: Profile, msg: str) -> None:
     try:
-        log = cas_home() / "logs" / "renew.log"
+        log = logs_dir() / "renew.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a", encoding="utf-8") as fh:
             fh.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {profile.name}: {msg}\n")
@@ -163,30 +184,37 @@ def renew(profile: Profile, now: Optional[float] = None, timeout: float = 10.0
         return None, "can't tell whether Claude Code runs on it (it keeps no sessions/ folder), so cas won't renew"
     if running:
         return None, "Claude Code is open on it and renews it itself"
-    with keychain.claude_store_lock(profile.dir) as held:
-        if not held:
-            return None, "Claude Code is saving this login right now"
-        where, data = read_store(profile)
-        oauth = (data or {}).get("claudeAiOauth")
-        if where is None or not isinstance(oauth, dict) or not oauth.get("refreshToken"):
-            return None, "not logged in"
-        if not expired(oauth, now):
-            return oauth, None  # renewed meanwhile
-        got, err = _post(oauth["refreshToken"], oauth.get("scopes"), timeout)
-        if got is None:
-            _log(profile, f"not renewed: {err}")
-            return None, err
-        done = time.time()
-        new = dict(oauth, accessToken=got["access_token"], expiresAt=int((done + got["expires_in"]) * 1000))
-        if got.get("refresh_token"):
-            new["refreshToken"] = got["refresh_token"]
-        if isinstance(got.get("refresh_token_expires_in"), (int, float)):
-            new["refreshTokenExpiresAt"] = int((done + got["refresh_token_expires_in"]) * 1000)
-        if isinstance(got.get("scope"), str) and got["scope"].split():
-            new["scopes"] = got["scope"].split()
-        if not write_store(profile, where, dict(data, claudeAiOauth=new)):
-            _log(profile, "renewed but not saved: log in again on this account")
-            return None, "renewed, but the login could not be saved: log in again on this account"
-        _log(profile, f"renewed ({'Keychain' if where == 'keychain' else CREDENTIALS}), "
-                      f"good until {time.strftime('%H:%M', time.localtime(new['expiresAt'] / 1000))}")
-        return new, None
+    with keychain.claude_refresh_lock(profile.dir) as alone:
+        if not alone:
+            return None, "Claude Code is renewing this login right now"
+        with keychain.claude_store_lock(profile.dir) as held:
+            if held:
+                return _renew_locked(profile, now, timeout)
+    return None, "Claude Code is saving this login right now"
+
+
+def _renew_locked(profile: Profile, now: float, timeout: float) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    where, data = read_store(profile)
+    oauth = (data or {}).get("claudeAiOauth")
+    if where is None or not isinstance(oauth, dict) or not oauth.get("refreshToken"):
+        return None, "not logged in"
+    if not expired(oauth, now):
+        return oauth, None  # renewed meanwhile
+    got, err = _post(oauth["refreshToken"], oauth.get("scopes"), timeout)
+    if got is None:
+        _log(profile, f"not renewed: {err}")
+        return None, err
+    done = time.time()
+    new = dict(oauth, accessToken=got["access_token"], expiresAt=int((done + got["expires_in"]) * 1000))
+    if got.get("refresh_token"):
+        new["refreshToken"] = got["refresh_token"]
+    if isinstance(got.get("refresh_token_expires_in"), (int, float)):
+        new["refreshTokenExpiresAt"] = int((done + got["refresh_token_expires_in"]) * 1000)
+    if isinstance(got.get("scope"), str) and got["scope"].split():
+        new["scopes"] = got["scope"].split()
+    if not write_store(profile, where, dict(data, claudeAiOauth=new)):
+        _log(profile, "renewed but not saved: log in again on this account")
+        return None, "renewed, but the login could not be saved: log in again on this account"
+    _log(profile, f"renewed ({'Keychain' if where == 'keychain' else CREDENTIALS}), "
+                  f"good until {time.strftime('%H:%M', time.localtime(new['expiresAt'] / 1000))}")
+    return new, None

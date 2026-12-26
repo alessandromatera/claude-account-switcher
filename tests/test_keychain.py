@@ -7,9 +7,9 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import cli, keychain, statusline, usage
+from cas import claudecode, cli, keychain, schedule, statusline, ui, usage
 from cas.config import Config
-from tests.helpers import IsolatedHome
+from tests.helpers import IsolatedHome, patch_cas
 
 REAL_ATTRS = '''keychain: "/Users/x/Library/Keychains/login.keychain-db"
 version: 512
@@ -123,9 +123,9 @@ class KeychainTest(IsolatedHome):
 
     def test_launch_asks_to_unlock_only_when_the_login_is_stranded(self):
         self.keychain_login(time.time())
-        style = cli.Style(False)
+        style = ui.Style(False)
         with mock.patch.object(keychain, "unlock") as unlock, redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=False)
+            claudecode.ensure_login(self.p, style, interactive=False)
         unlock.assert_not_called()
         self.assertIn("security unlock-keychain", out.getvalue())
 
@@ -138,7 +138,7 @@ class KeychainTest(IsolatedHome):
                 mock.patch("sys.stdin.isatty", return_value=True), \
                 mock.patch("builtins.input", side_effect=lambda *_: answers.pop(0)), \
                 redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=True)
+            claudecode.ensure_login(self.p, style, interactive=True)
         unlock.assert_called_once()
         self.assertIn("after 5 min idle and when the Mac sleeps", out.getvalue())
         self.assertEqual(self.sec.settings, "no-timeout")
@@ -146,16 +146,16 @@ class KeychainTest(IsolatedHome):
 
         self.sec.calls.clear()
         with mock.patch.object(keychain, "unlock") as unlock, redirect_stdout(io.StringIO()) as out:
-            cli.ensure_login(self.p, style, interactive=True)  # unlocked now: nothing to do
+            claudecode.ensure_login(self.p, style, interactive=True)  # unlocked now: nothing to do
         unlock.assert_not_called()
         self.assertEqual(out.getvalue(), "")
 
     def test_ping_does_not_run_claude_on_a_stranded_login(self):
         self.keychain_login(time.time())
         cfg = Config.load()
-        with mock.patch.object(cli, "find_claude", return_value="/bin/claude"), \
-                mock.patch.object(cli.subprocess, "run") as run, redirect_stdout(io.StringIO()) as out:
-            self.assertFalse(cli.do_ping(cfg, self.p, None, False, False))
+        with patch_cas("find_claude", return_value="/bin/claude"), \
+                mock.patch("subprocess.run") as run, redirect_stdout(io.StringIO()) as out:
+            self.assertFalse(schedule.do_ping(cfg, self.p, None, False, False))
         run.assert_not_called()
         self.assertIn("locked", out.getvalue())
 
@@ -169,9 +169,7 @@ class KeychainTest(IsolatedHome):
         self.assertEqual(len(self.sec.calls), n, "cached")
 
         self.sec.locked = False
-        st = usage.load_state("work")
-        st["keychain_check"]["at"] = 0
-        usage.save_state("work", st)
+        usage.change_state("work", lambda st: st["keychain_check"].update(at=0))
         self.assertNotIn("Keychain", statusline.main("{}", cfg, self.p.env({})))
 
     def test_live_usage_names_the_locked_keychain(self):

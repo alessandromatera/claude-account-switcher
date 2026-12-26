@@ -22,10 +22,10 @@ import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import __version__, renew
-from .config import Profile, read_json, state_dir, write_json_atomic
+from .config import Profile, change_json, read_json, state_dir
 
 FIVE_HOURS = 5 * 3600
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
@@ -147,14 +147,16 @@ def snapshot_from_api(data: Any, source: str, fetched_at: Optional[float] = None
 
 
 def snapshot_from_claude_cache(profile: Profile) -> Optional[Snapshot]:
-    data = read_json(profile.global_json, {}) or {}
-    cached = data.get("cachedUsageUtilization") if isinstance(data, dict) else None
+    data = profile.account_data()
+    cached = data.get("cachedUsageUtilization")
     if not isinstance(cached, dict):
         return None
     acct = (data.get("oauthAccount") or {}).get("accountUuid")
     if cached.get("accountUuid") and acct and cached["accountUuid"] != acct:
         return None  # cache belongs to a previous login
     fetched = parse_time(cached.get("fetchedAtMs"))
+    if not fetched:
+        return None  # of unknown age: it would pass for the newest reading forever
     return snapshot_from_api(cached.get("utilization"), "claude", fetched, cached.get("accountUuid") or acct)
 
 
@@ -169,33 +171,81 @@ def load_state(name: str) -> Dict[str, Any]:
     return st if isinstance(st, dict) else {}
 
 
-def save_state(name: str, st: Dict[str, Any]) -> None:
-    write_json_atomic(state_path(name), st, 0o600)
+def change_state(name: str, change: Callable[[Dict[str, Any]], Any], quick: bool = False) -> bool:
+    """The only way to write a state file: see config.change_json."""
+    return change_json(state_path(name), change, quick)
 
 
-def update_state(name: str, **kv: Any) -> Dict[str, Any]:
-    st = load_state(name)
-    st.update(kv)
-    save_state(name, st)
-    return st
+def update_state(name: str, **kv: Any) -> None:
+    change_state(name, lambda st: st.update(kv))
 
 
 RESET_DEBOUNCE_S = 600  # one reset can show up as several drops while readings settle
 PING_SETTLE_S = 120  # the usage endpoint takes a few seconds to count the window a ping opened
 
 
-def record_snapshot(name: str, snap: Snapshot) -> bool:
+def _repeats_older(old: Snapshot, snap: Snapshot) -> bool:
+    """A status line reading that is older than `old`, whatever its time says.
+
+    Claude Code gives the status line the numbers of that session's last response, however long
+    ago that was, and runs it again on its own (when a window resets, for one). So a session left
+    idle reports this morning's usage as if it were now. Within a window usage only grows, unless
+    a limit reset was used, and the status line alone can't tell the two apart: a reading that
+    went down is dropped, and the usage endpoint says which it was (statusline.refresh_usage).
+    One case is clear: any use counts in both windows, so if only the week went down, it was reset.
+    """
+    if old.account_uuid and snap.account_uuid and old.account_uuid != snap.account_uuid:
+        return False
+    o5, n5 = old.five_hour.resets_at, snap.five_hour.resets_at
+    if o5 is not None and n5 is None:
+        return True  # Claude Code leaves out a window that has ended: its last response predates that
+    if old.source == "ping" and n5 is not None and n5 > old.fetched_at:
+        return False  # the window the ping opened: its end was only a guess (now + 5h)
+    if o5 is not None and n5 is not None and abs(n5 - o5) >= 120:
+        return n5 < o5  # windows follow each other: the later one is the newer reading
+    o_pct, n_pct = old.five_hour.pct, snap.five_hour.pct
+    if o5 is not None and o_pct is not None and n_pct is not None and n_pct >= o_pct and reset_used(old, snap):
+        return False
+    for o, n in ((old.five_hour, snap.five_hour), (old.seven_day, snap.seven_day)):
+        if o.resets_at is None or n.resets_at is None:
+            continue
+        if n.resets_at < o.resets_at - 120:
+            return True
+        if n.resets_at < o.resets_at + 120 and o.pct is not None and n.pct is not None and n.pct < o.pct - 1:
+            return True  # (1 point: the sources round differently)
+    return False
+
+
+def record_snapshot(name: str, snap: Snapshot, quick: bool = False) -> bool:
     """Keep `snap` as this account's latest reading, unless it is older or stale. True if kept."""
-    st = load_state(name)
+    uses: List[Tuple[str, float, float]] = []
+    kept = change_state(name, lambda st: _apply_snapshot(st, snap, uses), quick)
+    if kept and uses:
+        from . import resetlog  # it takes the state lock too, so only once ours is released
+
+        resetlog.note_use(*uses[0])
+    return kept
+
+
+def _apply_snapshot(st: Dict[str, Any], snap: Snapshot, uses: List[Tuple[str, float, float]]) -> bool:
+    """Put `snap` in `st`; False to leave it as it is. A reset it shows was used is added to `uses`
+    as (account, before, after): it happened between these two readings."""
     old = Snapshot.from_dict(st["usage"]) if isinstance(st.get("usage"), dict) else None
     if old is not None and old.fetched_at > snap.fetched_at:
         return False
     cleared = [float(w) for w in st.get("reset_windows") or []]
     r = snap.five_hour.resets_at
-    if r is not None and r > snap.fetched_at and any(abs(r - w) < 120 for w in cleared):
+    if snap.source == "live":
+        # The endpoint knows: a window it reports was not cleared, whatever an earlier reading suggested.
+        if r is not None and any(abs(r - w) < 120 for w in cleared):
+            cleared = [w for w in cleared if abs(r - w) >= 120]
+            st["reset_windows"] = cleared
+    elif r is not None and r > snap.fetched_at and any(abs(r - w) < 120 for w in cleared):
         # Still describes the window a reset cleared: a stale reading (the status line repeats
         # Claude Code's last response headers until its next request). Recording it would flip
         # usage back up and make the next fresh reading look like another reset.
+        return False
+    if snap.source == "statusline" and old is not None and _repeats_older(old, snap):
         return False
     if (old is not None and old.source == "ping" and r is None and old.five_hour.resets_at is not None
             and old.five_hour.resets_at > snap.fetched_at and snap.fetched_at - old.fetched_at < PING_SETTLE_S):
@@ -213,11 +263,9 @@ def record_snapshot(name: str, snap: Snapshot) -> bool:
         if o5 is not None and (n5 is None or abs(n5 - o5) >= 120):  # only when it tells old and new apart
             st["reset_windows"] = (cleared + [o5])[-5:]
     st["usage"] = snap.to_dict()
-    save_state(name, st)
-    if count_it and (snap.account_uuid or old.account_uuid):
-        from . import resetlog  # the reset happened between these two readings
-
-        resetlog.note_use(snap.account_uuid or old.account_uuid, old.fetched_at, snap.fetched_at)
+    account = snap.account_uuid or (old.account_uuid if old is not None else None)
+    if count_it and account:
+        uses.append((account, old.fetched_at, snap.fetched_at))
     return True
 
 

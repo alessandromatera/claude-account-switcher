@@ -17,16 +17,21 @@ which is what the tests use.
 from __future__ import annotations
 
 import copy
+import fcntl
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
 import tempfile
+import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 HUB_PROFILE_DEFAULT_NAME = "default"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -129,6 +134,16 @@ def backups_dir() -> Path:
     return cas_home() / "backups"
 
 
+def new_backup(name: str) -> Path:
+    """A free path in backups/ for a copy called `name`: two backups can fall in the same second."""
+    first = backups_dir() / f"{name}.{time.strftime('%Y%m%d-%H%M%S')}"
+    path, n = first, 2
+    while path.exists():
+        path, n = first.with_name(f"{first.name}-{n}"), n + 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 # --------------------------------------------------------------------------- json io
 
 class Unreadable(Exception):
@@ -187,6 +202,58 @@ def write_json_atomic(path: Path, data: Any, mode: Optional[int] = None) -> None
     write_text_atomic(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", mode)
 
 
+LOCK_WAIT_S = 5.0  # writers hold the lock for milliseconds: longer means one is stuck
+LOCK_QUICK_S = 0.2  # for the status line, which would rather skip a write than make Claude Code wait
+
+
+@contextmanager
+def state_lock(quick: bool = False) -> Iterator[bool]:
+    """One writer at a time in the state folder. Never nest it, nor hold it over anything slow.
+
+    Yields False when another writer still has it after LOCK_QUICK_S (quick: skip the write) or
+    LOCK_WAIT_S (go ahead anyway: a stuck process must not stop every cas command).
+    """
+    state_dir().mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(state_dir() / ".lock"), os.O_RDONLY | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + (LOCK_QUICK_S if quick else LOCK_WAIT_S)
+        got = False
+        while not got:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                got = True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.005)
+        yield got
+    finally:
+        os.close(fd)  # releases the lock
+
+
+def change_json(path: Path, change: Callable[[Dict[str, Any]], Any], quick: bool = False) -> bool:
+    """Read a state file, let `change` edit it in place, and write it back, with no other writer in
+    between. Nothing is written when `change` returns False, or when quick and another writer is
+    busy. True if written. A damaged file is kept as <name>.broken, not overwritten.
+    """
+    with state_lock(quick) as got:
+        if quick and not got:
+            return False
+        try:
+            data = read_json_strict(path)
+            damaged = data is not None and not isinstance(data, dict)
+        except Unreadable:
+            damaged = True
+        if damaged:
+            os.replace(path, path.with_name(path.name + ".broken"))
+            data = None
+        data = {} if data is None else data
+        if change(data) is False:
+            return False
+        write_json_atomic(path, data, 0o600)
+        return True
+
+
 def copy_atomic(src: Path, dst: Path) -> None:
     """Copy src over dst atomically, keeping src's mtime (so sync sees them as equal)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -239,6 +306,28 @@ def keychain_account() -> str:
     return user if re.fullmatch(r"[a-zA-Z0-9._-]+", user or "") else "claude-code-user"
 
 
+# .claude.json files already parsed: path -> (file identity, content). One status line needs each about
+# five times. Checked against the file at every use, because `cas run` lives for hours.
+_accounts: Dict[Path, Any] = {}
+
+
+def _read_account(path: Path) -> Dict[str, Any]:
+    """An account's .claude.json, {} if missing or unreadable. Shared between callers: never modify it."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            st = os.fstat(f.fileno())
+            identity = (st.st_ino, st.st_size, st.st_mtime_ns)
+            known = _accounts.get(path)
+            if known and known[0] == identity:
+                return known[1]
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    data = data if isinstance(data, dict) else {}
+    _accounts[path] = (identity, data)
+    return data
+
+
 @dataclass
 class Profile:
     name: str
@@ -272,10 +361,13 @@ class Profile:
         env["CAS_PROFILE"] = self.name
         return env
 
+    def account_data(self) -> Dict[str, Any]:
+        """The account's .claude.json, for reading only: to change the file, read it with read_json_strict."""
+        return _read_account(self.global_json)
+
     def oauth_account(self) -> Dict[str, Any]:
-        data = read_json(self.global_json, {}) or {}
-        acct = data.get("oauthAccount") if isinstance(data, dict) else None
-        return acct if isinstance(acct, dict) else {}
+        acct = self.account_data().get("oauthAccount")
+        return dict(acct) if isinstance(acct, dict) else {}
 
     @property
     def email(self) -> Optional[str]:
@@ -337,11 +429,17 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        data = read_json(config_path(), None)
-        return cls(data if isinstance(data, dict) else {})
-
-    def exists(self) -> bool:
-        return config_path().exists()
+        """The saved config, or the defaults when there is none. Unreadable if the file is damaged:
+        reading that as empty would drop every account at the next save."""
+        path = config_path()
+        data = read_json_strict(path)
+        if data is None and not path.exists():
+            return cls({})
+        profiles = data.get("profiles", {}) if isinstance(data, dict) else None
+        if not isinstance(profiles, dict) or not all(isinstance(p, dict) for p in profiles.values()) \
+                or not isinstance(data.get("settings") or {}, dict):
+            raise Unreadable(f"{path}: not a cas config")
+        return cls(data)
 
     def save(self) -> None:
         write_json_atomic(config_path(), self.data, 0o600)
@@ -386,9 +484,6 @@ class Config:
         if isinstance(sch.get("profiles"), list):
             sch["profiles"] = [new if n == old else n for n in sch["profiles"]]
 
-    def rename_hub(self, new: str) -> None:
-        self.rename(self.hub().name, new)
-
     def current(self, env: Optional[Dict[str, str]] = None) -> Optional[Profile]:
         """Profile of the Claude Code process we are running under (status line, slash command)."""
         env = os.environ if env is None else env
@@ -403,3 +498,12 @@ class Config:
         if name and name in self.profiles and self.profiles[name].is_hub:
             return self.profiles[name]
         return self.hub()
+
+
+SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "cas"
+
+
+def cas_command(script: Optional[Path] = None) -> str:
+    """How Claude Code should call cas (absolute interpreter: the status line may run without your PATH)."""
+    python = shutil.which("python3") or sys.executable
+    return f"{shlex.quote(python)} {shlex.quote(str(script or SCRIPT))}"

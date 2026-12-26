@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from cas import agents, shared, transfer
+from cas import agents, shared, transcripts, transfer
 from tests.helpers import AGENT_INTERRUPTED, write_agent
 
 SID = "5f0c2a8e-1111-4c2b-9d7e-0123456789ab"
@@ -49,14 +49,18 @@ class MoveBetweenMachines(unittest.TestCase):
         return str(self.homes[name] / "code" / "X")
 
     def transcript(self, name, lines):
-        t = self.homes[name] / ".claude" / "projects" / transfer.sanitize(self.project(name)) / f"{SID}.jsonl"
+        t = self.homes[name] / ".claude" / "projects" / transcripts.sanitize(self.project(name)) / f"{SID}.jsonl"
         t.parent.mkdir(parents=True, exist_ok=True)
         t.write_text("".join(json.dumps(x) + "\n" for x in lines))
         return t
 
+    def test_the_folder_is_found_on_the_first_line_of_a_short_transcript(self):
+        t = self.transcript("laptop", [{"type": "user", "cwd": "/a/b"}, {"type": "ai-title", "aiTitle": "x"}])
+        self.assertEqual(transfer.transcript_cwd(t), "/a/b")
+
     def laptop_conversation(self):
         alice, cwd = str(self.homes["laptop"]), self.project("laptop")
-        memory = f"{alice}/.claude/projects/{transfer.sanitize(cwd)}/memory/notes.md"
+        memory = f"{alice}/.claude/projects/{transcripts.sanitize(cwd)}/memory/notes.md"
         t = self.transcript("laptop", [
             {"type": "user", "cwd": cwd, "sessionId": SID, "timestamp": "2026-11-25T09:00:00Z",
              "message": {"content": "fix the parser"}},
@@ -91,13 +95,13 @@ class MoveBetweenMachines(unittest.TestCase):
             self.assertEqual(transfer.waiting_here(self.settings, bob), [])
             dest, actions = transfer.unpack(self.settings, waiting, cwd)
 
-            self.assertEqual(dest, self.homes["desktop"] / ".claude" / "projects" / transfer.sanitize(cwd) / f"{SID}.jsonl")
+            self.assertEqual(dest, self.homes["desktop"] / ".claude" / "projects" / transcripts.sanitize(cwd) / f"{SID}.jsonl")
             lines = [json.loads(x) for x in dest.read_text().splitlines()]
             self.assertEqual({x.get("cwd") for x in lines[:2]}, {cwd})
             self.assertEqual(lines[1]["message"]["content"][0]["input"]["file_path"], f"{cwd}/src/parse.py")
             text = lines[1]["message"]["content"][1]["text"]
             self.assertIn(f"{bob}/todo.txt", text)
-            self.assertIn(f"{bob}/.claude/projects/{transfer.sanitize(cwd)}/memory/notes.md", text)
+            self.assertIn(f"{bob}/.claude/projects/{transcripts.sanitize(cwd)}/memory/notes.md", text)
             self.assertIn(f"{bob}/code/X-old/a.py", text, "another folder in the same home: moved with the home")
             self.assertIn(f"/Volumes/v{self.project('laptop')}", text, "a path that only ends the same")
             self.assertIn(f"paths moved from {self.project('laptop')} to {cwd}", actions)
@@ -152,6 +156,32 @@ class MoveBetweenMachines(unittest.TestCase):
             self.assertTrue(any("earlier copy" in a for a in actions))
         self.assertFalse(pkg.path.exists())
 
+    def test_agents_here_are_never_replaced_without_a_backup(self):
+        """The transcript is gone here, or is the same one, but its folder holds work the archive doesn't."""
+        backups = self.homes["desktop"] / ".claude-accounts" / "backups" / "conversations"
+        self.send()
+        package = {f: f.read_bytes() for f in (self.store / "handoffs").iterdir()}
+
+        def receive():
+            for f, data in package.items():
+                f.write_bytes(data)
+            with self.on("desktop"):
+                return transfer.unpack(self.settings, transfer.pending(self.settings)[0], self.project("desktop"))[1]
+
+        cwd = self.project("desktop")
+        dest = self.homes["desktop"] / ".claude" / "projects" / transcripts.sanitize(cwd) / f"{SID}.jsonl"
+        only_here = dest.with_suffix("") / "subagents" / "only-here.jsonl"
+        for n, same_transcript in enumerate((False, True), 1):
+            with self.subTest(same_transcript=same_transcript):
+                self.assertEqual(dest.exists(), same_transcript)
+                only_here.parent.mkdir(parents=True, exist_ok=True)
+                only_here.write_text("work")
+                actions = receive()
+                self.assertEqual(len(list(backups.rglob("only-here.jsonl"))), n)
+                self.assertTrue(any("earlier copy" in a for a in actions), actions)
+        self.assertTrue(any("already had this version" in a for a in receive()))
+        self.assertEqual(len(list(backups.iterdir())), 2, "nothing to back up when nothing differs")
+
     def test_a_project_folder_reached_through_a_symlink(self):
         """Claude Code keys conversations by the resolved folder, so that's where it has to go."""
         self.send()
@@ -161,7 +191,7 @@ class MoveBetweenMachines(unittest.TestCase):
         os.symlink(real, self.project("desktop"))
         with self.on("desktop"):
             dest, _ = transfer.unpack(self.settings, transfer.pending(self.settings)[0], self.project("desktop"))
-        self.assertEqual(dest.parent.name, transfer.sanitize(str(real)))
+        self.assertEqual(dest.parent.name, transcripts.sanitize(str(real)))
         self.assertIn(f'"cwd": "{real}"', dest.read_text())
 
     def test_project_outside_projects_root_keeps_its_path(self):

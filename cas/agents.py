@@ -20,12 +20,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from .transcripts import read_entries
 from .usage import parse_time
 
 LIMIT_RE = re.compile(
     r"hit your (?:[\w-]+ )?limit|usage limit reached|limit reached|rate_limit_error",
     re.I,
 )
+WEEKLY_RE = re.compile(r"\b(?:weekly|opus|sonnet) limit", re.I)  # the limits that last until the weekly reset
 # An agent stopped this long before its conversation's last message belongs to an earlier part of
 # it, which went on without it: a handoff doesn't bring it back.
 HANDOFF_WINDOW_S = 3600
@@ -41,33 +43,29 @@ def limit_error(obj: Dict[str, Any]) -> bool:
     return obj.get("error") == "rate_limit" or bool(LIMIT_RE.search(json.dumps(obj)))
 
 
-def _tail(path: Path, size: int) -> List[Dict[str, Any]]:
-    with open(path, "rb") as fh:
-        end = fh.seek(0, 2)
-        fh.seek(max(0, end - size))
-        lines = fh.read().decode("utf-8", "replace").splitlines()
-    if end > size:
-        lines = lines[1:]  # starts mid-line
-    out = []
-    for line in lines:
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(obj, dict):
-            out.append(obj)
-    return out
+def answered(obj: Dict[str, Any]) -> bool:
+    """A transcript entry in which Claude really answered in the main conversation (not an error, and not a
+    message Claude Code wrote in its place)."""
+    msg = obj.get("message")
+    return bool(obj.get("type") == "assistant" and not obj.get("isApiErrorMessage") and not obj.get("error")
+                and not obj.get("isSidechain") and isinstance(msg, dict) and msg.get("model") != "<synthetic>")
+
+
+def limit_window(obj: Dict[str, Any]) -> str:
+    """Which window the limit reported in `obj` belongs to: five_hour or seven_day."""
+    text = json.dumps([obj.get("message"), obj.get("content")])  # not the whole entry: it holds paths too
+    return "seven_day" if WEEKLY_RE.search(text) else "five_hour"
 
 
 def last_message(path: Path) -> Optional[Dict[str, Any]]:
     """The last user or assistant entry of a transcript."""
     for size in (64 * 1024, 1024 * 1024):
         try:
-            entries = _tail(path, size)
+            found = read_entries(path, size)
             whole = path.stat().st_size <= size
         except OSError:
             return None
-        for obj in reversed(entries):
+        for obj in reversed(found):
             if obj.get("type") in ("user", "assistant"):
                 return obj
         if whole:

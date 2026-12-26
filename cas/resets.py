@@ -25,8 +25,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
 from . import resetlog
-from .config import Profile, read_json
-from .usage import load_state, parse_time, save_state
+from .config import Profile
+from .ui import day_or_time
+from .usage import load_state, parse_time, update_state
 
 KIND_NAMES = {"session": "5-hour reset", "weekly": "weekly reset", "full": "full reset"}
 # Argument Claude Code's /limit-reset accepts to preselect a kind.
@@ -129,9 +130,9 @@ class ResetStatus:
             for kind in sorted({g.kind for g in grants}):
                 n = sum(g.left for g in grants if g.kind == kind)
                 parts.append(f"{n} {KIND_NAMES.get(kind, kind)}" + ("s" if n > 1 else ""))
-            exp = (f" · use by {_when(first.ends_at, now)}" if first.ends_at else "") + \
+            exp = (f" · use by {day_or_time(first.ends_at, now)}" if first.ends_at else "") + \
                 (" (as you recorded them)" if self.source == "manual" else "")
-            return (f"{sum(g.left for g in grants)}" + (f" ↦{_when(first.ends_at, now)}" if first.ends_at else "")) \
+            return (f"{sum(g.left for g in grants)}" + (f" ↦{day_or_time(first.ends_at, now)}" if first.ends_at else "")) \
                 if short else ", ".join(parts) + exp
         if self.count(now) == 0:
             return "0" if short else "none left"
@@ -141,15 +142,6 @@ class ResetStatus:
             return "0" if short else "none"
         return "?" if short else ("unknown to cas: see claude.ai → Settings → Usage, then record them "
                                   "with `cas reset <profile> --set N`")
-
-
-def _when(ts: Optional[float], now: float) -> str:
-    if not ts:
-        return "?"
-    lt = time.localtime(ts)
-    if ts - now < 20 * 3600 and lt.tm_yday == time.localtime(now).tm_yday:
-        return time.strftime("%H:%M", lt)
-    return time.strftime("%b %d", lt).replace(" 0", " ")
 
 
 def _kind(g: Dict[str, Any]) -> str:
@@ -204,8 +196,8 @@ def parse_status(block: Any, fetched_at: Optional[float] = None, source: str = "
 
 
 def from_claude_cache(profile: Profile) -> Optional[ResetStatus]:
-    data = read_json(profile.global_json, {}) or {}
-    c = data.get("unusedLimitResetStatusCache") if isinstance(data, dict) else None
+    data = profile.account_data()
+    c = data.get("unusedLimitResetStatusCache")
     if not isinstance(c, dict):
         return None
     acct = (data.get("oauthAccount") or {}).get("accountUuid")
@@ -221,9 +213,7 @@ def from_claude_cache(profile: Profile) -> Optional[ResetStatus]:
 
 def feature_enabled(profile: Profile) -> Optional[bool]:
     """Is the limit-reset feature on for this account, per Claude Code's cached feature flags?"""
-    data = read_json(profile.global_json, {}) or {}
-    if not isinstance(data, dict):
-        return None
+    data = profile.account_data()
     seen_any = False
     for key in ("cachedGrowthBookFeatures", "cachedFeatureFlags"):
         flags = data.get(key)
@@ -257,9 +247,7 @@ def set_manual(profile: Profile, left: int, kind: str = "full", ends_at: Optiona
 
 
 def record(name: str, status: ResetStatus) -> None:
-    st = load_state(name)
-    st["resets"] = status.to_dict()
-    save_state(name, st)
+    update_state(name, resets=status.to_dict())
 
 
 def best_status(profile: Profile, now: Optional[float] = None) -> Optional[ResetStatus]:
@@ -280,6 +268,9 @@ def best_status(profile: Profile, now: Optional[float] = None) -> Optional[Reset
     good = [s for s in cands if s.informative]
     if good:
         best = max(good, key=lambda s: s.fetched_at)
+        counted = max((s for s in good if s.count(now) is not None), key=lambda s: s.fetched_at, default=None)
+        if counted is not None and counted.has_any(now) == best.has_any(now):
+            best = counted  # a newer yes/no that agrees with a count adds nothing to it
     elif cands:
         best = max(cands, key=lambda s: s.fetched_at)
     elif feature is not None:

@@ -6,7 +6,11 @@ every other cas command knows this account's live usage for free), remembers the
 (so `cas handoff` can resume it on another account), fetches the other accounts' usage in the
 background when it's out of date (it shows on a later refresh), and prints one line:
 
-    work 5h 58% left ↻14:20 · wk 76% ↻Fri 10:00 · ⟲1 │ next: personal 5h 100% · wk 41% ↻Sat 09:00
+    work ctx 34% 340k/1M · 5h 58% left ↻14:20 · wk 76% ↻Fri 10:00 · ⟲1 │ next: personal 5h 100% · wk 41% ↻Sat 09:00
+
+`ctx` is how full this conversation's context window is (dim, yellow from 60 %, red from 80 %);
+it shows once the first reply is in. The color counts against the point where Claude Code compacts
+the conversation, when that comes before the window is full.
 
 Every account shows its 5 hours and its week, each with when it resets (a 5-hour window not
 opened yet has no reset: it starts with use).
@@ -39,17 +43,21 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import agents as subagents
 from . import keychain, picker, resets
+from .background import refresh_in_background
 from .config import Config, Profile
+from .current import active_profile
+from .shellhook import shell_hook_rc
+from .ui import left_color, when
 from .usage import (
     best_snapshot,
+    change_state,
     effective,
     load_state,
     record_snapshot,
-    save_state,
     snapshot_from_api,
 )
 
@@ -61,20 +69,9 @@ def _c(code: str, s: str) -> str:
     return f"\033[{code}m{s}\033[0m"
 
 
-def _left_color(left: float) -> str:
-    return "32" if left > 40 else ("33" if left > 15 else "31")
-
-
-def _when(ts: float, now: float) -> str:
-    """`14:20` today, `Fri 22:00` later in the week."""
-    from .cli import when  # cli imports this module lazily: no cycle
-
-    return when(ts, now)
-
-
 def _low(left: float) -> str:
     """Dim while there is plenty left, coloured once it runs low."""
-    return _left_color(left) if left <= 40 else "2"
+    return left_color(left) if left <= 40 else "2"
 
 
 def _week(e: Any, now: float, c: Any) -> Optional[str]:
@@ -82,7 +79,35 @@ def _week(e: Any, now: float, c: Any) -> Optional[str]:
     if e.week_pct is None:
         return None
     wl = max(0.0, 100 - e.week_pct)
-    return c(_low(wl), f"wk {wl:.0f}%" + (f" ↻{_when(e.week_resets, now)}" if e.week_resets else ""))
+    return c(_low(wl), f"wk {wl:.0f}%" + (f" ↻{when(e.week_resets, now)}" if e.week_resets else ""))
+
+
+def _tokens(n: float) -> str:
+    """`340k`, `1M`."""
+    return f"{n / 1e6:.3g}M" if n >= 1e6 else f"{n / 1e3:.0f}k"
+
+
+def context_used(data: Any) -> Optional[Tuple[str, float]]:
+    """How full this conversation's context window is, from Claude Code's stdin: `ctx 34% 340k/1M`,
+    and the percentage that colors it.
+
+    Since 2.1.336 `used_percentage` counts against the auto-compact window, which can be smaller
+    than `context_window_size`: right for the color, but the text's percentage has to match its tokens."""
+    cw = data.get("context_window") if isinstance(data, dict) else None
+    if not isinstance(cw, dict):
+        return None
+    pct = cw.get("used_percentage")
+    if not isinstance(pct, (int, float)):
+        return None
+    size = cw.get("context_window_size")
+    used = cw.get("total_input_tokens")
+    if isinstance(size, (int, float)) and size > 0 and isinstance(used, (int, float)):
+        return f"ctx {100 * used / size:.0f}% {_tokens(used)}/{_tokens(size)}", pct
+    return f"ctx {pct:.0f}%", pct
+
+
+def _ctx_color(pct: float) -> str:
+    return "31" if pct >= 80 else ("33" if pct >= 60 else "2")
 
 
 def _old(sec: float) -> str:
@@ -97,7 +122,7 @@ def _room(cfg: Config, e: Any, now: float, c: Any, mark: str = "") -> str:
     else:
         left = max(0.0, 100 - e.five_pct)
         out = c("2", " ") + c(_low(left), f"5h {left:.0f}%" +
-                              (f" ↻{_when(e.five_resets, now)}" if e.five_resets else ""))
+                              (f" ↻{when(e.five_resets, now)}" if e.five_resets else ""))
     wk = _week(e, now, c)
     if wk:
         out += c("2", " · ") + wk
@@ -107,16 +132,15 @@ def _room(cfg: Config, e: Any, now: float, c: Any, mark: str = "") -> str:
     return out
 
 
-def refresh_others(cfg: Config, p: Profile) -> None:
-    """Keep the other accounts' usage current during the session (this one's comes on stdin)."""
-    from .cli import refresh_in_background  # cli imports this module lazily: no cycle
-
-    refresh_in_background(cfg, skip=[p.name])
+def refresh_usage(cfg: Config) -> None:
+    """Keep every account's usage current during the session. This one's comes on stdin, so it is
+    fetched only when stdin brought nothing newer for a while: no reply yet, or old numbers repeated."""
+    refresh_in_background(cfg)
 
 
 def _record(p: Profile, data: Dict[str, Any], now: float) -> None:
+    """Note this session and its usage. Every write is `quick`: skipped rather than waited for."""
     st = load_state(p.name)
-    changed = False
     rl = data.get("rate_limits")
     if isinstance(rl, dict):
         snap = snapshot_from_api(rl, "statusline", now, p.account_uuid)
@@ -125,23 +149,22 @@ def _record(p: Profile, data: Dict[str, Any], now: float) -> None:
             same = (old.get("five_hour") == snap.to_dict()["five_hour"]
                     and old.get("seven_day") == snap.to_dict()["seven_day"])
             if not same or now - float(old.get("fetched_at", 0)) > WRITE_EVERY_S:
-                record_snapshot(p.name, snap)
-                st = load_state(p.name)
+                record_snapshot(p.name, snap, quick=True)
     sid = data.get("session_id")
     if isinstance(sid, str) and sid:
         ws = data.get("workspace") or {}
         cwd = ws.get("current_dir") or ws.get("project_dir") or data.get("cwd") or os.getcwd()
         last = st.get("last_session") or {}
         if last.get("id") != sid or last.get("cwd") != cwd or now - float(last.get("ts", 0)) > WRITE_EVERY_S:
-            st["last_session"] = {"id": sid, "cwd": cwd, "ts": now,
-                                  "transcript_path": data.get("transcript_path")}
-            # which account each recent conversation ran on (handoff needs the source account)
-            recent = st.get("recent_sessions") if isinstance(st.get("recent_sessions"), dict) else {}
-            recent[sid] = now
-            st["recent_sessions"] = dict(sorted(recent.items(), key=lambda kv: kv[1])[-100:])
-            changed = True
-    if changed:
-        save_state(p.name, st)
+            def note(st: Dict[str, Any]) -> None:
+                st["last_session"] = {"id": sid, "cwd": cwd, "ts": now,
+                                      "transcript_path": data.get("transcript_path")}
+                # which account each recent conversation ran on (handoff needs the source account)
+                recent = st.get("recent_sessions") if isinstance(st.get("recent_sessions"), dict) else {}
+                recent[sid] = now
+                st["recent_sessions"] = dict(sorted(recent.items(), key=lambda kv: kv[1])[-100:])
+
+            change_state(p.name, note, quick=True)
 
 
 def login_stranded(p: Profile, now: float) -> bool:
@@ -152,9 +175,7 @@ def login_stranded(p: Profile, now: float) -> bool:
         return bool(last.get("stranded"))
     login = keychain.check(p)
     stranded = bool(login and login.stranded)
-    st = load_state(p.name)
-    st["keychain_check"] = {"at": now, "stranded": stranded}
-    save_state(p.name, st)
+    change_state(p.name, lambda st: st.update(keychain_check={"at": now, "stranded": stranded}), quick=True)
     return stranded
 
 
@@ -167,16 +188,12 @@ def started_outside(cfg: Config, p: Optional[Profile], env: Dict[str, str]) -> O
     """
     if p is None or env.get("CAS_PROFILE") or env.get("CLAUDE_CONFIG_DIR"):
         return None
-    from .cli import active_profile  # cli imports this module lazily: no cycle
-
     want = active_profile(cfg)
     return want if want.name != p.name else None
 
 
 def outside_fix(env: Dict[str, str], transcript: Any) -> str:
     """One command, run after exiting, that fixes this shell and reopens the conversation on cas's account."""
-    from .cli import shell_hook_rc
-
     rc = shell_hook_rc(env.get("SHELL"))
     if rc is not None:
         first = f"source ~/{rc.name}"
@@ -218,19 +235,21 @@ def waiting(cfg: Config, b: picker.Blocked, now: float, c: Any) -> str:
 
 def render(cfg: Config, p: Optional[Profile], now: Optional[float] = None, color: bool = True,
            keychain_locked: bool = False, outside: Optional[Profile] = None, fix: str = "",
-           agents: Sequence[subagents.Agent] = ()) -> str:
+           agents: Sequence[subagents.Agent] = (), context: Optional[Tuple[str, float]] = None) -> str:
     now = time.time() if now is None else now
     c = _c if color else (lambda _code, s: s)
     if p is None:
         return c("2", "cas: this config dir is not a cas profile")
     e = effective(best_snapshot(p), now)
     parts = [c("1", p.name)]
+    if context:
+        parts.append(c(_ctx_color(context[1]), context[0]))
     if e.five_pct is None:
         parts.append(c("2", "5h ?"))
     else:
         left = max(0.0, 100 - e.five_pct)
-        txt = f"5h {left:.0f}% left" + (f" ↻{_when(e.five_resets, now)}" if e.five_resets else "")
-        parts.append(c(_left_color(left), txt))
+        txt = f"5h {left:.0f}% left" + (f" ↻{when(e.five_resets, now)}" if e.five_resets else "")
+        parts.append(c(left_color(left), txt))
     wk = _week(e, now, c)
     if wk:
         parts.append(wk)
@@ -261,7 +280,7 @@ def render(cfg: Config, p: Optional[Profile], now: Optional[float] = None, color
             line += " │ " + c("31", "all accounts at limit")
         else:
             soon = min((x.five_resets for _, x in items if x.five_resets), default=None)
-            line += " │ " + c("31", "all accounts at limit" + (f" · first reset {_when(soon, now)}" if soon else ""))
+            line += " │ " + c("31", "all accounts at limit" + (f" · first reset {when(soon, now)}" if soon else ""))
     elif outside is not None:
         line += " │ " + c("33", f"⚠ opened outside cas, which is on {outside.name} → exit, then: {fix}")
     elif running:
@@ -312,10 +331,15 @@ def main(raw: str, cfg: Optional[Config] = None, env: Optional[Dict[str, str]] =
         found = session_agents(data)
     except Exception:
         found = []  # a status line must never break over this
-    ours = render(cfg, p, now, keychain_locked=locked, outside=outside, fix=fix, agents=found)
+    try:
+        ctx = context_used(data)
+    except Exception:
+        ctx = None  # a status line must never break over this
+    ours = render(cfg, p, now, keychain_locked=locked, outside=outside, fix=fix, agents=found,
+                  context=ctx)
     if p is not None:
         try:
-            refresh_others(cfg, p)  # shows on a later refresh, once the fetch is back
+            refresh_usage(cfg)  # shows on a later refresh, once the fetch is back
         except Exception:
             pass  # a status line must never break over this
     chain = cfg.settings.get("statusline_chain")
