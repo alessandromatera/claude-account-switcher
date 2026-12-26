@@ -88,7 +88,7 @@ keep their quota until it starts, so they come next, lowest weekly usage first. 
 `switch_threshold` (5-hour) or `weekly_threshold` are skipped.
 
 **At the limit.** When Claude exits because the account hit its limit, `cas run` shows what's left
-on every account and offers three choices:
+on every account and offers up to four choices:
 
 1. continue the same conversation on another account (`claude --resume <id>`, same transcript)
 2. use a limit reset on this account, if it has one
