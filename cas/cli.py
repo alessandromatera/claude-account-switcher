@@ -574,129 +574,136 @@ class Action:
     grant: Optional[resets.Grant] = None
 
 
-def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile], mode: str,
-           now: Optional[float] = None, limited: Optional[Dict[str, picker.Limit]] = None,
-           no_reset_for: Sequence[str] = ()) -> Action:
-    """At a limit: show what's left everywhere, then switch account, use a limit reset, or wait.
+@dataclass
+class Menu:
+    """What can be done at a limit."""
+    options: List[Tuple[Action, str]]  # with the text shown for each
+    recommended: int  # index in options
+    until: Optional[float]  # when waiting ends: the current account's reset, or the first of any
+    window: Optional[str] = None  # the current account's limit; None when starting with no account free
 
-    `limited`: accounts known to be at their limit, whatever their usage reads."""
-    now = time.time() if now is None else now
-    s = cfg.settings
-    limited = {n: x for n, x in (limited or {}).items() if not x.over(now)}
-    limits = {r.profile.name: limited.get(r.profile.name) or picker.limit_of(r.eff, s)
-              or picker.Limit("five_hour", r.eff.five_resets) for r in rows}
-    exclude = ({current.name} if current else set()) | set(limited)
-    ordered, blocked = picker.rank([(r.profile, r.eff) for r in rows], s, exclude)
-    alt = ordered[0] if ordered else None
 
-    reset_rows = [r for r in rows if (r.profile.name == current.name if current else
-                                      any(b.profile.name == r.profile.name for b in blocked))]
-    reset_opt: Optional[Tuple[Row, Optional[resets.Grant]]] = None
-    reset_unsure = False  # cas can't see the resets; /limit-reset in Claude Code will show them
-    for r in reset_rows:
-        if not r.resets or r.profile.name in no_reset_for:
+def _reset_option(rows: Sequence[Row], limits: Dict[str, picker.Limit], now: float
+                  ) -> Optional[Tuple[Row, Optional[resets.Grant], bool]]:
+    """The limit reset to offer: (account, grant if known, whether cas is sure there is one)."""
+    unsure = None
+    for r in rows:
+        if not r.resets:
             continue
         need = limits[r.profile.name].window
         grants = [g for g in r.resets.usable(now) if not g.clears or need in g.clears]
         if grants:
-            reset_opt, reset_unsure = (r, grants[0]), False
-            break
+            return r, grants[0], True
         if r.resets.count(now) is None and r.resets.has_any(now):
-            reset_opt, reset_unsure = (r, None), False
-            break
-        if r.resets.maybe(now) and reset_opt is None:
-            reset_opt, reset_unsure = (r, None), True
+            return r, None, True
+        if r.resets.maybe(now) and unsure is None:
+            unsure = r, None, False  # /limit-reset in Claude Code, or claude.ai, will show them
+    return unsure
 
-    if current:
-        wait_until = limits[current.name].until
-        what = resets.WINDOW_NAMES[limits[current.name].window]
-        print()
-        print(style.warn(f"⚠ {current.name} reached its {what} limit") +
-              (f" · resets {when(wait_until, now)} ({rel(wait_until, now)})" if wait_until else ""))
+
+def _reset_label(r: Row, g: Optional[resets.Grant], sure: bool, now: float) -> str:
+    via_cc = bool(r.resets and r.resets.via_claude_code)
+    if not sure:
+        return f"check for a limit reset on {r.profile.name}: " + (
+            "opens /limit-reset in Claude Code, which shows what you have and asks before using one" if via_cc
+            else "opens claude.ai's usage page, where you see them and click Reset yourself")
+    extra = f", {g.left} left" + (f", use by {when(g.ends_at, now)}" if g.ends_at else "") if g else ""
+    return f"use {g.name if g else 'a limit reset'} on {r.profile.name}{extra}: " + (
+        "opens Claude Code's /limit-reset, you confirm there" if via_cc
+        else "opens claude.ai's usage page, you click Reset there")
+
+
+def limit_menu(rows: Sequence[Row], settings: Dict[str, Any], current: Optional[Profile], now: float,
+               limited: Optional[Dict[str, picker.Limit]] = None, no_reset_for: Sequence[str] = ()) -> Menu:
+    """The options at a limit and the one to recommend. Prints nothing.
+
+    `current`: the account that hit its limit; None when starting and no account has room.
+    `limited`: accounts known to be at their limit, whatever their usage reads."""
+    limited = {n: x for n, x in (limited or {}).items() if not x.over(now)}
+    limits = {r.profile.name: limited.get(r.profile.name) or picker.limit_of(r.eff, settings)
+              or picker.Limit("five_hour", r.eff.five_resets) for r in rows}
+    cur = current.name if current else None
+    ordered, blocked = picker.rank([(r.profile, r.eff) for r in rows], settings, {cur, *limited})
+    # `blocked` leaves out the excluded accounts: the current one and those that hit their limit earlier
+    waiting = [r for r in rows if r.profile.name == cur or any(b.profile is r.profile for b in blocked)
+               or (r.profile.name in limited and r.profile.enabled)]
+    reset = _reset_option([r for r in waiting if r.profile.name not in no_reset_for and cur in (None, r.profile.name)],
+                          limits, now)
+    if cur:
+        until = limits[cur].until
     else:
         soon = picker.soonest_unblock(blocked)
-        wait_until = soon.until if soon else None
-        print(style.warn("⚠ Every account is at its limit") +
-              (f" · first one frees up {when(wait_until, now)} ({rel(wait_until, now)})" if wait_until else ""))
+        until = soon.until if soon else None
 
+    options: List[Tuple[Action, str]] = []
+    if ordered:
+        alt = ordered[0]
+        options.append((Action("switch", alt.profile),
+                        f"{'continue this conversation on' if cur else 'start on'} {alt.profile.name} ({alt.reason})"))
+    if reset:
+        options.append((Action("reset", reset[0].profile, reset[1]), _reset_label(*reset, now)))
+    # Nothing to switch to: Claude Code can still be opened (to read the conversation, queue the next
+    # prompt, see its own reset time) on the account that frees up first, instead of leaving you at a prompt.
+    openable = [] if ordered else [r.profile for r in waiting if r.profile.logged_in()]
+    if openable:
+        first = min(openable, key=lambda p: limits[p.name].until or float("inf"))
+        at = limits[first.name].until
+        options.append((Action("start", first),
+                        f"open Claude Code on {first.name} anyway and wait" + (f" for {when(at, now)}" if at else "")))
+    options.append((Action("wait"), "do nothing" if not cur else
+                    "stop here and wait" + (f" for {when(until, now)}" if until else "")))
+
+    # Switching is free. A reset is for a long wait, or when it would expire anyway, and never one cas
+    # can't confirm exists. Otherwise wait, in Claude Code if possible.
+    rec = len(options) - (2 if openable else 1)
+    if ordered:
+        rec = 0
+    elif reset and reset[2]:
+        ends = reset[1].ends_at if reset[1] else None
+        if until is None or until - now > 45 * 60 or (ends is not None and ends < until + 3600):
+            rec = 0
+    return Menu(options, rec, until, limits[cur].window if cur else None)
+
+
+def decide(cfg: Config, rows: List[Row], style: Style, current: Optional[Profile], mode: str,
+           now: Optional[float] = None, limited: Optional[Dict[str, picker.Limit]] = None,
+           no_reset_for: Sequence[str] = ()) -> Action:
+    """At a limit: show what's left everywhere, then switch account, use a limit reset, or wait."""
+    now = time.time() if now is None else now
+    menu = limit_menu(rows, cfg.settings, current, now, limited, no_reset_for)
+    at = f"{when(menu.until, now)} ({rel(menu.until, now)})" if menu.until else ""
+    if current:
+        print()
+        print(style.warn(f"⚠ {current.name} reached its {resets.WINDOW_NAMES[menu.window]} limit") +
+              (f" · resets {at}" if at else ""))
+    else:
+        print(style.warn("⚠ Every account is at its limit") + (f" · first one frees up {at}" if at else ""))
     print("What's left:")
     w = max(len(r.profile.name) for r in rows)
     for r in rows:
         print(f"  {r.profile.name.ljust(w)}  {left_line(r, style, now)}")
 
-    options: List[Tuple[Action, str]] = []
-    if alt:
-        verb = "continue this conversation on" if current else "start on"
-        options.append((Action("switch", alt.profile), f"{verb} {alt.profile.name} ({alt.reason})"))
-    if reset_opt:
-        r, g = reset_opt
-        via_cc = bool(r.resets and r.resets.via_claude_code)
-        if reset_unsure:
-            label = f"check for a limit reset on {r.profile.name}: " + (
-                "opens /limit-reset in Claude Code, which shows what you have and asks before using one" if via_cc
-                else "opens claude.ai's usage page, where you see them and click Reset yourself")
-        else:
-            desc = g.name if g else "a limit reset"
-            extra = f", {g.left} left" + (f", use by {when(g.ends_at, now)}" if g.ends_at else "") if g else ""
-            label = f"use {desc} on {r.profile.name}{extra}: " + (
-                "opens Claude Code's /limit-reset, you confirm there" if via_cc
-                else "opens claude.ai's usage page, you click Reset there")
-        options.append((Action("reset", r.profile, g), label))
-    # Nothing to switch to: Claude Code can still be opened (to read the conversation, queue the next
-    # prompt, see its own reset time) on the account that frees up first, instead of leaving you at a prompt.
-    open_opt: Optional[int] = None
-    if not alt:
-        # `blocked` leaves out the excluded accounts: the current one and those that hit their limit earlier
-        waiting = {b.profile.name for b in blocked} | {n for n in limited if cfg.get(n).enabled}
-        cands: List[Tuple[Optional[float], Profile]] = [
-            (limits[r.profile.name].until, r.profile) for r in rows if r.profile.logged_in()
-            and r.profile.name in waiting | ({current.name} if current else set())]
-        timed = [c for c in cands if c[0]]
-        pick = min(timed, key=lambda c: c[0]) if timed else (cands[0] if cands else None)
-        if pick:
-            until, op = pick
-            open_opt = len(options)
-            options.append((Action("start", op), f"open Claude Code on {op.name} anyway and wait"
-                            + (f" for {when(until, now)}" if until else "")))
-    if current:
-        options.append((Action("wait"), "stop here and wait" + (f" for {when(wait_until, now)}" if wait_until else "")))
-    else:
-        options.append((Action("wait"), "do nothing"))
-
-    rec = 0
-    if not alt and reset_opt and reset_unsure:
-        rec = len(options) - 1  # don't recommend something cas can't confirm exists
-    elif not alt and reset_opt:
-        g = reset_opt[1]
-        long_wait = wait_until is None or wait_until - now > 45 * 60
-        expiring = g is not None and g.ends_at is not None and wait_until is not None and g.ends_at < wait_until + 3600
-        rec = 0 if (long_wait or expiring) else len(options) - 1
-    if not alt and not reset_opt:
-        rec = len(options) - 1
-    if open_opt is not None and rec == len(options) - 1:
-        rec = open_opt  # where "stop and wait" would be the pick, opening Claude Code and waiting there is better
-
-    if mode == "auto" and alt:
-        print(style.dim(f"handoff: auto → {alt.profile.name}"))
-        return options[0][0]
+    first = menu.options[0][0]
+    if mode == "auto" and first.kind == "switch":
+        print(style.dim(f"handoff: auto → {first.profile.name}"))
+        return first
     if not sys.stdin.isatty():
         print("Options:")
-        for a, label in options:
+        for _, label in menu.options:
             print(f"  - {label}")
         return Action("wait")
     print()
-    for i, (_, label) in enumerate(options, 1):
-        tag = style.good(" (recommended)") if i - 1 == rec else ""
-        print(f"  [{i}] {label}{tag}")
+    for i, (_, label) in enumerate(menu.options):
+        print(f"  [{i + 1}] {label}{style.good(' (recommended)') if i == menu.recommended else ''}")
     try:
-        ans = input(f"Choose 1-{len(options)} (Enter = {rec + 1}): ").strip()
+        ans = input(f"Choose 1-{len(menu.options)} (Enter = {menu.recommended + 1}): ").strip()
     except EOFError:
         ans = ""
     try:
-        idx = int(ans) - 1 if ans else rec
-        return options[idx][0] if 0 <= idx < len(options) else Action("wait")
+        idx = int(ans) - 1 if ans else menu.recommended
     except ValueError:
         return Action("wait")
+    return menu.options[idx][0] if 0 <= idx < len(menu.options) else Action("wait")
 
 
 # --------------------------------------------------------------------------- running claude

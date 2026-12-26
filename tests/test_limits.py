@@ -247,3 +247,58 @@ class KnownResetTest(LimitBase):
             a = cli.decide(cfg, cli.gather(cfg), cli.Style(False), None, "ask")
         self.assertIn("use full reset on work, 2 left", out.getvalue())
         self.assertEqual((a.kind, a.profile.name), ("reset", "work"))
+
+
+class LimitMenuTest(unittest.TestCase):
+    """limit_menu: what is offered, in which order, and what is recommended."""
+
+    NOW = 1_800_000_000.0
+
+    def row(self, name, five=100.0, five_in=4 * HOUR, week=20.0, grant=None, resets_known=True, **profile):
+        n = self.NOW
+        eff = Effective(five_pct=five, five_resets=n + five_in, week_pct=week, week_resets=n + 3 * DAY, window="active")
+        rs = resets.ResetStatus(n, "live", eligible=True)
+        if not resets_known:
+            rs = resets.ResetStatus(n, "flags", feature=True)
+        elif grant:
+            rs.grants = [resets.Grant("g", "session", left=1, clears=["five_hour"], ends_at=n + grant)]
+        return cli.Row(Profile(name, **profile), None, eff, rs, None)
+
+    def menu(self, rows, current=None, **kw):
+        cur = next((r.profile for r in rows if r.profile.name == current), None)
+        with mock.patch.object(Profile, "logged_in", lambda self: self.label != "logged out"):
+            m = cli.limit_menu(rows, dict(DEFAULT_SETTINGS), cur, self.NOW, **kw)
+        return [a.kind + (f" {a.profile.name}" if a.profile else "") for a, _ in m.options], m.recommended, m
+
+    def test_options_and_recommendation(self):
+        row, soon = self.row, 0.5 * HOUR
+        free = row("b", five=20)
+        lim = {"b": picker.Limit("five_hour", self.NOW + HOUR)}
+        cases = [
+            ("another account has room", [row("a", grant=9 * DAY), free], "a", {}, ["switch b", "reset a", "wait"], 0),
+            ("starting, one has room", [row("a"), free], None, {}, ["switch b", "wait"], 0),
+            ("long wait: use the reset", [row("a", grant=9 * DAY)], "a", {}, ["reset a", "start a", "wait"], 0),
+            ("short wait: keep it", [row("a", five_in=soon, grant=9 * DAY)], "a", {}, ["reset a", "start a", "wait"], 1),
+            ("short wait, but it expires", [row("a", five_in=soon, grant=HOUR)], "a", {},
+             ["reset a", "start a", "wait"], 0),
+            ("resets cas can't see", [row("a", resets_known=False)], "a", {}, ["reset a", "start a", "wait"], 1),
+            ("already offered", [row("a", grant=9 * DAY)], "a", {"no_reset_for": ["a"]}, ["start a", "wait"], 0),
+            ("doesn't clear the weekly limit", [row("a", week=99, grant=9 * DAY)], "a", {}, ["start a", "wait"], 0),
+            ("the other's reset isn't offered mid-conversation", [row("a"), row("b", five_in=HOUR, grant=DAY)], "a", {},
+             ["start b", "wait"], 0),
+            ("b hit its limit in this run", [row("a"), free], "a", {"limited": lim}, ["start b", "wait"], 0),
+            ("...but it's over", [row("a"), free], "a", {"limited": {"b": picker.Limit("five_hour", self.NOW - 1)}},
+             ["switch b", "wait"], 0),
+            ("disabled accounts stay out", [row("a"), row("b", five=20, enabled=False)], "a", {}, ["start a", "wait"], 0),
+            ("no login anywhere", [row("a", label="logged out")], "a", {}, ["wait"], 0),
+        ]
+        for what, rows, current, kw, options, recommended in cases:
+            with self.subTest(what):
+                self.assertEqual(self.menu(rows, current, **kw)[:2], (options, recommended))
+
+    def test_when_waiting_ends(self):
+        rows = [self.row("a", week=99), self.row("b", five_in=HOUR)]
+        _, _, m = self.menu(rows, "a")
+        self.assertEqual((m.window, m.until), ("seven_day", self.NOW + 3 * DAY), "the current account's own limit")
+        _, _, m = self.menu(rows)
+        self.assertEqual((m.window, m.until), (None, self.NOW + HOUR), "the first to free up")
