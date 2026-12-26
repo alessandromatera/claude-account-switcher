@@ -29,9 +29,6 @@ from .syncing import cmd_share, cmd_sync
 from .ui import damaged_file, die
 
 
-# --------------------------------------------------------------------------- installed copy
-
-
 def cmd_statusline(_args: argparse.Namespace) -> int:
     from . import statusline
 
