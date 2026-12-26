@@ -2109,7 +2109,7 @@ def install_command(script: Optional[Path] = None) -> str:
     if f.exists() and MARKER not in f.read_text(encoding="utf-8", errors="replace"):
         return f"skipped /accounts: {f} exists and isn't ours"
     on_path = shutil.which("cas")
-    cmd = "cas" if on_path and Path(on_path).resolve() == script else str(script)
+    cmd = "cas" if on_path and Path(on_path).resolve() == script else shlex.quote(str(script))
     write_text_atomic(f, ACCOUNTS_MD.format(cmd=cmd, marker=MARKER), 0o644)
     return "/accounts command installed"
 

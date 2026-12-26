@@ -167,3 +167,12 @@ class RunSubcommandTest(Base):
         self.assertEqual(claude.call_args[0][2].name, "work")
         prime.assert_not_called()
         current.assert_not_called()
+
+
+class AccountsCommandTest(Base):
+    def test_a_path_with_spaces_is_quoted(self):
+        cli.install_command(self.home / "my tools" / "bin" / "cas")
+        text = (self.hub / "commands" / "accounts.md").read_text()
+        quoted = f"'{self.home}/my tools/bin/cas' status"
+        self.assertIn(f"!`{quoted} --plain`", text)
+        self.assertIn(f"Bash({quoted}:*)", text)
