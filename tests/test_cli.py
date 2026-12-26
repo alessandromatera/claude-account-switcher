@@ -34,7 +34,7 @@ class CliTest(IsolatedHome):
         return p
 
     def test_status_shows_whats_left_and_resets(self):
-        p = self.add_profile()
+        self.add_profile()
         now = time.time()
         usage.record_snapshot("default", usage.Snapshot(now, "statusline", usage.Window(95, now + 3600),
                                                          usage.Window(30, now + 86400), "acct-hub"))
@@ -343,10 +343,10 @@ class CliTest(IsolatedHome):
         usage.record_snapshot("work", usage.Snapshot(now, "live", usage.Window(100, now + 1800),
                                                       usage.Window(30, now + 86400), "acct-work"))
         rows = cli.gather(cfg, live=False)
-        for current in (cfg.hub(), None):  # a conversation at its limit, or a fresh start
+        for running in (cfg.hub(), None):  # a conversation at its limit, or a fresh start
             with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value=""), \
                     redirect_stdout(io.StringIO()) as buf:
-                a = cli.decide(cfg, rows, cli.Style(False), current, "ask")
+                a = cli.decide(cfg, rows, cli.Style(False), running, "ask")
             self.assertEqual((a.kind, a.profile.name), ("start", "work"), buf.getvalue())
             self.assertIn("open Claude Code on work anyway and wait for", buf.getvalue())
             self.assertIn("(recommended)", buf.getvalue())

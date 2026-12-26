@@ -191,7 +191,10 @@ class SourcesTest(IsolatedHome):
         t = time.time()
         w5, week = t + 2 * 3600, usage.Window(39, t + 3 * 86400)
         usage.update_state(hub.name, reset_windows=[w5])
-        snap = lambda dt, src: usage.Snapshot(t + dt, src, usage.Window(68, w5), week, "acct-hub")
+
+        def snap(dt, src):
+            return usage.Snapshot(t + dt, src, usage.Window(68, w5), week, "acct-hub")
+
         self.assertFalse(usage.record_snapshot(hub.name, snap(1, "statusline")))
         self.assertTrue(usage.record_snapshot(hub.name, snap(2, "live")))
         self.assertTrue(usage.record_snapshot(hub.name, snap(3, "statusline")))
