@@ -11,7 +11,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from cas import __version__, cli, current, launchd, planner, resets, shared, statusline, transcripts, ui, usage
+from cas import __version__, cli, config, current, launchd, planner, resets, shared, statusline, transcripts, ui, usage
 from cas.config import Config
 from tests.helpers import AGENT_INTERRUPTED, AGENT_LIMIT, AGENT_WORKING, IsolatedHome, patch_cas, write_agent
 
@@ -786,7 +786,7 @@ class CliTest(IsolatedHome):
         with mock.patch.object(shared, "host", return_value="studio"):
             current.set_current(cfg, cfg.hub(), now)
             self.assertEqual(self.read_json(store / "current" / "studio.json"), {"account": "acct-hub", "at": now})
-            self.assertEqual(cli.active_profile(cfg).name, cfg.hub().name)
+            self.assertEqual(current.active_profile(cfg).name, cfg.hub().name)
 
             self.write_json(theirs, {"account": "acct-work", "at": now + 60})  # the MBP moved to work
             p, where = current.get_current(cfg)
@@ -796,17 +796,17 @@ class CliTest(IsolatedHome):
                 self.assertIn("starts on work, the account cas last used on MBP", run_cli("status", "--no-live")[1])
 
             self.write_json(theirs, {"account": "acct-nobody-here", "at": now + 90})  # no profile for it here
-            self.assertEqual(cli.active_profile(cfg).name, cfg.hub().name)
+            self.assertEqual(current.active_profile(cfg).name, cfg.hub().name)
             self.write_json(theirs, {"account": "acct-work", "at": now + 60})
             current.set_current(cfg, cfg.hub(), now + 120)  # a newer choice here wins again
             self.assertEqual(current.get_current(cfg)[1], None)
-            self.assertEqual(cli.active_profile(cfg).name, cfg.hub().name)
+            self.assertEqual(current.active_profile(cfg).name, cfg.hub().name)
 
             rc, out = run_cli("use", "work")  # choose without starting a session
             self.assertEqual(rc, 0, out)
             self.assertIn("starts on work on all your machines", out)
             self.assertEqual(self.read_json(store / "current" / "studio.json")["account"], "acct-work")
-            self.assertEqual(cli.active_profile(Config.load()).name, "work")
+            self.assertEqual(current.active_profile(Config.load()).name, "work")
             run_cli("add", "third", "--no-login")
             self.assertNotEqual(cli.main(["use", "third"]), 0, "not logged in: refused")
 
@@ -887,16 +887,16 @@ class CliTest(IsolatedHome):
 
     def test_install_runs_cas_from_a_copy_and_points_everything_at_it(self):
         """Edits to the source folder (kept in Dropbox) must not change the cas in use until `cas install`."""
-        src = cli.SCRIPT.parent.parent
+        src = config.SCRIPT.parent.parent
         self.write_json(self.hub / "settings.json", {"statusLine": {
-            "type": "command", "command": f"/usr/bin/python3 {cli.SCRIPT} statusline"}})
+            "type": "command", "command": f"/usr/bin/python3 {config.SCRIPT} statusline"}})
         link = self.home / ".local" / "bin" / "cas"
         link.parent.mkdir(parents=True)
-        os.symlink(cli.SCRIPT, link)
+        os.symlink(config.SCRIPT, link)
         agents = self.home / "Library" / "LaunchAgents"
         agents.mkdir(parents=True)
         with open(agents / f"{launchd.LABEL_PREFIX}work.plist", "wb") as fh:
-            plistlib.dump(launchd.build_plist("work", [{"Hour": 6, "Minute": 0}], "/py", str(cli.SCRIPT), "/bin"), fh)
+            plistlib.dump(launchd.build_plist("work", [{"Hour": 6, "Minute": 0}], "/py", str(config.SCRIPT), "/bin"), fh)
         dest = cli.install_dir()
         script = dest / "bin" / "cas"
         with mock.patch.object(launchd, "supported", return_value=True), \

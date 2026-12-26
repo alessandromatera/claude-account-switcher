@@ -22,7 +22,9 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
+import sys
 import tempfile
 import time
 import unicodedata
@@ -471,3 +473,12 @@ class Config:
         if name and name in self.profiles and self.profiles[name].is_hub:
             return self.profiles[name]
         return self.hub()
+
+
+SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "cas"
+
+
+def cas_command(script: Optional[Path] = None) -> str:
+    """How Claude Code should call cas (absolute interpreter: the status line may run without your PATH)."""
+    python = shutil.which("python3") or sys.executable
+    return f"{shlex.quote(python)} {shlex.quote(str(script or SCRIPT))}"

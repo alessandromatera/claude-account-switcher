@@ -32,10 +32,12 @@ from . import __version__, agents, keychain, launchd, picker, planner, renew, re
 from . import profiles as prof
 from .config import (
     NAME_RULES,
+    SCRIPT,
     Config,
     Profile,
     UnknownProfile,
     Unreadable,
+    cas_command,
     cas_home,
     home,
     hub_dir,
@@ -50,9 +52,9 @@ from .config import (
     write_json_atomic,
     write_text_atomic,
 )
-from .current import get_current, set_current
+from .current import active_profile, get_current, set_current
 from .transcripts import project_dir, read_entries
-from .ui import Style, age, choose, confirm, make_style, rel, table, when
+from .ui import Style, age, choose, confirm, damaged_file, die, make_style, rel, table, when
 from .usage import (
     FIVE_HOURS,
     Effective,
@@ -70,7 +72,6 @@ from .usage import (
     update_state,
 )
 
-SCRIPT = Path(__file__).resolve().parent.parent / "bin" / "cas"
 MARKER = "managed by claude-account-switcher"
 PING_PROMPT = "Reply with exactly one word: ok"
 PING_SETTLE_WAITS = (0, 3, 5, 10)  # seconds before each try at reading the window a ping opened
@@ -79,17 +80,6 @@ PING_SETTLE_WAITS = (0, 3, 5, 10)  # seconds before each try at reading the wind
 CARRY_FLAGS_NOARG = {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--chrome", "--verbose"}
 CARRY_FLAGS_ARG = {"--model", "--permission-mode", "--agent", "--settings", "--mcp-config", "--effort"}
 CARRY_FLAGS_MULTI = {"--add-dir"}
-
-
-# --------------------------------------------------------------------------- output helpers
-
-def die(msg: str, code: int = 1) -> int:
-    print(f"cas: {msg}", file=sys.stderr)
-    return code
-
-
-def damaged_file(e: Unreadable) -> str:
-    return f"can't read {e}. Nothing was written to it: repair it, or restore it from a backup"
 
 
 # --------------------------------------------------------------------------- data gathering
@@ -937,13 +927,6 @@ def cmd_run(argv: List[str]) -> int:
 # `claude` subcommands that manage what cas spreads from ~/.claude to every profile (MCP servers,
 # plugins) or the install itself: they keep running on ~/.claude.
 HUB_SUBCOMMANDS = {"mcp", "plugin", "plugins", "install", "update", "upgrade", "doctor"}
-
-
-def active_profile(cfg: Config) -> Profile:
-    """The account a fresh session starts on: the one cas last started or handed off to, on any of
-    your machines when `cas share` is on (current.py)."""
-    p, _ = get_current(cfg)
-    return p or cfg.hub()
 
 
 def cmd_use(args: argparse.Namespace) -> int:
@@ -1951,11 +1934,6 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- init / doctor
-
-def cas_command(script: Optional[Path] = None) -> str:
-    """How Claude Code should call cas (absolute interpreter: the status line may run without your PATH)."""
-    python = shutil.which("python3") or sys.executable
-    return f"{shlex.quote(python)} {shlex.quote(str(script or SCRIPT))}"
 
 
 def statusline_command() -> str:

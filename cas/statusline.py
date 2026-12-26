@@ -48,6 +48,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import agents as subagents
 from . import keychain, picker, resets
 from .config import Config, Profile
+from .current import active_profile
 from .ui import left_color, when
 from .usage import (
     best_snapshot,
@@ -187,8 +188,6 @@ def started_outside(cfg: Config, p: Optional[Profile], env: Dict[str, str]) -> O
     """
     if p is None or env.get("CAS_PROFILE") or env.get("CLAUDE_CONFIG_DIR"):
         return None
-    from .cli import active_profile  # cli imports this module lazily: no cycle
-
     want = active_profile(cfg)
     return want if want.name != p.name else None
 

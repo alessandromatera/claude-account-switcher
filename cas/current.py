@@ -81,3 +81,10 @@ def get_current(cfg: Config) -> Tuple[Optional[Profile], Optional[str]]:
         return None, None
     _, p, where = max(picks, key=lambda x: x[0])
     return p, where
+
+
+def active_profile(cfg: Config) -> Profile:
+    """The account a fresh session starts on: the one cas last started or handed off to, on any of
+    your machines when `cas share` is on (current.py)."""
+    p, _ = get_current(cfg)
+    return p or cfg.hub()

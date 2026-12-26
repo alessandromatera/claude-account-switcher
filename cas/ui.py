@@ -8,6 +8,8 @@ import sys
 import time
 from typing import List, Optional, Sequence
 
+from .config import Unreadable
+
 
 # --------------------------------------------------------------------------- colours and tables
 
@@ -144,3 +146,12 @@ def choose(labels: Sequence[str], question: str = "Which one?", default: int = 0
     except ValueError:
         return None
     return idx if 0 <= idx < len(labels) else None
+
+
+def die(msg: str, code: int = 1) -> int:
+    print(f"cas: {msg}", file=sys.stderr)
+    return code
+
+
+def damaged_file(e: Unreadable) -> str:
+    return f"can't read {e}. Nothing was written to it: repair it, or restore it from a backup"
