@@ -214,6 +214,23 @@ class CliTest(IsolatedHome):
         self.assertFalse(cli.transcript_says_limit("s", ["/p"], 0))
         (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in lines))
         self.assertTrue(cli.transcript_says_limit("s", ["/p"], 0))
+        # what Claude Code writes after the limit, before you close it
+        after = [{"type": "last-prompt"}, {"type": "assistant", "message": {"model": "<synthetic>", "content": "-"}},
+                 {"type": "assistant", "isApiErrorMessage": True, "message": {"content": "Not logged in"}}]
+        (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in lines + after))
+        self.assertTrue(cli.transcript_says_limit("s", ["/p"], 0), "none of these is an answer")
+
+    def test_a_limit_the_session_recovered_from_is_not_a_limit(self):
+        """You waited for the reset (or changed model) in the same session, went on and then exited."""
+        d = self.hub / "projects" / cli.sanitize("/p")
+        d.mkdir(parents=True)
+        limit = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit",
+                 "message": {"content": "You've hit your session limit"}}
+        answer = {"type": "assistant", "message": {"model": "claude-x", "content": [{"type": "text", "text": "Done."}]}}
+        (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in [limit, {"type": "user"}, answer]))
+        self.assertIsNone(cli.transcript_says_limit("s", ["/p"], 0))
+        (d / "s.jsonl").write_text("\n".join(json.dumps(x) for x in [limit, answer, limit]))
+        self.assertEqual(cli.transcript_says_limit("s", ["/p"], 0), "five_hour", "hit again afterwards")
 
     def test_session_from_args(self):
         self.assertEqual(cli.session_from_args(["--model", "x"]), (None, False))

@@ -367,7 +367,7 @@ def choose_session(cfg: Config, cwds: Sequence[str], style: Style) -> Optional[s
 
 
 def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: float) -> Optional[str]:
-    """The window (five_hour | seven_day) whose limit Claude Code last reported in the session, if any."""
+    """The window (five_hour | seven_day) whose limit stopped the session, as Claude Code reported it, if any."""
     if not session:
         return None
     found = transcript_path(session)
@@ -394,6 +394,8 @@ def transcript_says_limit(session: Optional[str], cwds: Sequence[str], since: fl
                 continue
             if agents.limit_error(obj):
                 return agents.limit_window(obj)
+            if agents.answered(obj):
+                return None  # it went on after any earlier limit
     return None
 
 

@@ -42,6 +42,14 @@ def limit_error(obj: Dict[str, Any]) -> bool:
     return obj.get("error") == "rate_limit" or bool(LIMIT_RE.search(json.dumps(obj)))
 
 
+def answered(obj: Dict[str, Any]) -> bool:
+    """A transcript entry in which Claude really answered in the main conversation (not an error, and not a
+    message Claude Code wrote in its place)."""
+    msg = obj.get("message")
+    return bool(obj.get("type") == "assistant" and not obj.get("isApiErrorMessage") and not obj.get("error")
+                and not obj.get("isSidechain") and isinstance(msg, dict) and msg.get("model") != "<synthetic>")
+
+
 def limit_window(obj: Dict[str, Any]) -> str:
     """Which window the limit reported in `obj` belongs to: five_hour or seven_day."""
     text = json.dumps([obj.get("message"), obj.get("content")])  # not the whole entry: it holds paths too
