@@ -131,3 +131,17 @@ class ResetCountTest(Base):
         self.cache(True, later)
         rs = resets.best_status(hub)
         self.assertEqual((rs.has_any(), rs.count()), (True, None), "a new one was granted since")
+
+
+class ClaudeCacheAgeTest(Base):
+    def test_usage_without_a_time_is_not_taken_as_fresh(self):
+        hub = Config.load().hub()
+        now = time.time()
+        usage.record_snapshot(hub.name, usage.Snapshot(now - 60, "live", usage.Window(80, now + 3600),
+                                                       usage.Window(10, now + 86400), "acct-hub"))
+        data = self.read_json(self.hub_json)
+        data["cachedUsageUtilization"] = {"accountUuid": "acct-hub", "utilization": {
+            "five_hour": {"utilization": 5, "resets_at": None}, "seven_day": {"utilization": 5, "resets_at": None}}}
+        self.write_json(self.hub_json, data)
+        s = usage.best_snapshot(hub)
+        self.assertEqual((s.source, s.five_hour.pct), ("live", 80))

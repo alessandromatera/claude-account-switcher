@@ -155,6 +155,8 @@ def snapshot_from_claude_cache(profile: Profile) -> Optional[Snapshot]:
     if cached.get("accountUuid") and acct and cached["accountUuid"] != acct:
         return None  # cache belongs to a previous login
     fetched = parse_time(cached.get("fetchedAtMs"))
+    if not fetched:
+        return None  # of unknown age: it would pass for the newest reading forever
     return snapshot_from_api(cached.get("utilization"), "claude", fetched, cached.get("accountUuid") or acct)
 
 
