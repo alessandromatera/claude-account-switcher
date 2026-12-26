@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import time
 import unittest
 from unittest import mock
@@ -147,6 +148,91 @@ class ProfilesTest(IsolatedHome):
         prof.prepare(a, everyone)
         self.assertEqual([self.read_json(p.dir / "settings.json")["model"] for p in everyone], ["sonnet"] * 4)
         self.assertEqual(prof.prepare(a, everyone), [])
+
+    def test_a_file_deleted_in_the_hub_goes_from_every_account_with_a_backup(self):
+        (self.hub / "projects" / "-x").mkdir()
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        self.edit(self.hub, {"model": "opus"}, 900)
+        a, b = self.make("a"), self.make("b")
+        prof.sync_all([a, b])
+        (self.hub / "CLAUDE.md").unlink()
+        out = prof.sync_all([a, b])
+        for p in (a, b):
+            self.assertFalse((p.dir / "CLAUDE.md").exists(), out)
+            self.assertTrue(any(x.startswith(f"CLAUDE.md: deleted from {p.name}") for x in out), out)
+            self.assertEqual(self.read_json(p.dir / "settings.json"), {"model": "opus"})
+        self.assertFalse((self.hub / "CLAUDE.md").exists())
+        self.assertEqual([x.read_text() for x in self.backups()], ["# me\n", "# me\n"])
+        self.assertEqual(prof.sync_all([a, b]), [])
+        # the same file written again in an account is new, not a leftover to delete
+        self.edit(b, "# me\n", 10, "CLAUDE.md")
+        prof.sync_all([a, b])
+        self.assertEqual([(d / "CLAUDE.md").read_text() for d in (self.hub, a.dir, b.dir)], ["# me\n"] * 3)
+
+    def test_an_edited_file_beats_its_deletion(self):
+        (self.hub / "projects" / "-x").mkdir()
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        a, b = self.make("a"), self.make("b")
+        (self.hub / "CLAUDE.md").unlink()
+        self.edit(b, "# me, edited\n", 10, "CLAUDE.md")
+        prof.sync_all([a, b])
+        self.assertEqual([(d / "CLAUDE.md").read_text() for d in (self.hub, a.dir, b.dir)], ["# me, edited\n"] * 3)
+
+    def test_a_file_missing_in_an_account_is_restored_not_deleted_everywhere(self):
+        self.edit(self.hub, {"model": "opus"}, 900)
+        a, b = self.make("a"), self.make("b")
+        shutil.rmtree(a.dir)  # e.g. to start the account from scratch
+        prof.create_dir(a)
+        prof.sync_all([a, b])
+        for d in (self.hub, a.dir, b.dir):
+            self.assertEqual(self.read_json(d / "settings.json"), {"model": "opus"})
+
+    def test_a_wiped_hub_is_restored_from_the_accounts(self):
+        for how in ("gone", "empty", "restarted"):
+            with self.subTest(how):
+                (self.hub / "projects" / "-x").mkdir(parents=True, exist_ok=True)
+                self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+                self.edit(self.hub, {"model": "opus"}, 900)
+                (self.hub / "commands").mkdir(exist_ok=True)
+                (self.hub / "commands" / "mine.md").write_text("x")
+                a = self.make("a")
+                prof.sync_all([a])
+                shutil.rmtree(self.hub)
+                if how != "gone":
+                    self.hub.mkdir()
+                if how == "restarted":
+                    (self.hub / "projects" / "-new").mkdir(parents=True)
+                    self.edit(self.hub, {"theme": "dark"}, 0)
+                out = prof.prepare(a, [a])
+                self.assertTrue(any("wiped or replaced" in x for x in out), out)
+                self.assertEqual((self.hub / "CLAUDE.md").read_text(), "# me\n")
+                self.assertEqual(self.read_json(self.hub / "settings.json")["model"], "opus")
+                self.assertEqual((a.dir / "CLAUDE.md").read_text(), "# me\n")
+                self.assertTrue((a.dir / "projects").is_symlink())
+
+    def test_a_missing_hub_deletes_nothing_even_if_claude_never_ran_there(self):
+        self.edit(self.hub, "# me\n", 900, "CLAUDE.md")
+        a = self.make("a")
+        shutil.rmtree(self.hub)
+        prof.sync_all([a])
+        self.assertEqual((a.dir / "CLAUDE.md").read_text(), "# me\n")
+        self.assertEqual((self.hub / "CLAUDE.md").read_text(), "# me\n")
+
+    def test_a_linked_hub_file_is_synced_through_its_link(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        (dotfiles / "CLAUDE.md").write_text("v1")
+        (self.hub / "projects" / "-x").mkdir()
+        (self.hub / "CLAUDE.md").symlink_to(dotfiles / "CLAUDE.md")
+        p = self.make()
+        self.edit(p, "v2", -10, "CLAUDE.md")
+        prof.sync_files(p)
+        self.assertTrue((self.hub / "CLAUDE.md").is_symlink())
+        self.assertEqual((dotfiles / "CLAUDE.md").read_text(), "v2")
+        (dotfiles / "CLAUDE.md").rename(dotfiles / "away")  # e.g. on a disk that isn't mounted
+        self.assertIn("points to a missing file", prof.sync_files(p)[0])
+        self.assertEqual((p.dir / "CLAUDE.md").read_text(), "v2")
+        self.assertTrue((self.hub / "CLAUDE.md").is_symlink())
 
     def test_real_dir_in_profile_is_merged_into_hub(self):
         p = self.make()

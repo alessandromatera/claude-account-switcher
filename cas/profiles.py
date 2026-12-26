@@ -35,6 +35,7 @@ from .config import (
     write_json_atomic,
     write_text_atomic,
 )
+from .hub import forget_if_wiped
 
 SHARED_DIRS = [
     "projects",       # transcripts (resume across accounts) + per-project auto-memory
@@ -70,8 +71,8 @@ def _base_path(profile: Profile, name: str) -> Path:
     return cas_home() / "sync-base" / profile.name / name
 
 
-def _backup(path: Path, tag: str) -> Path:
-    dst = new_backup(f"{path.name}.{tag}")
+def _backup(path: Path, name: str) -> Path:
+    dst = new_backup(name)
     shutil.copy2(path, dst)
     return dst
 
@@ -167,8 +168,15 @@ _MISSING = _Missing()
 
 
 def sync_file(profile: Profile, name: str) -> Optional[str]:
-    """Bring `name` in sync between hub and profile. Returns a description if anything changed."""
+    """Bring `name` in sync between hub and profile. Returns a description if anything changed.
+
+    The base is always written last: interrupted halfway, a sync is simply done again. A file missing
+    in the profile is restored: only deleting it in the hub deletes it everywhere.
+    """
     hub_f, prof_f, base_f = hub_dir() / name, profile.dir / name, _base_path(profile, name)
+    if hub_f.is_symlink() and not hub_f.exists():
+        return f"{name}: {hub_f} points to a missing file; not synced"
+    hub_f = Path(os.path.realpath(hub_f))  # through a link (dotfiles), never replacing it
     if prof_f.is_symlink():  # older layouts symlinked files; Claude Code can't write through them
         prof_f.unlink()
     h, p, b = _sha(hub_f), _sha(prof_f), _sha(base_f)
@@ -177,6 +185,8 @@ def sync_file(profile: Profile, name: str) -> Optional[str]:
         copy_atomic(src, base_f)
 
     if h is None and p is None:
+        if b:
+            base_f.unlink()  # or the same file, made again later, would look deleted in the hub
         return None
     if h == p:
         if b != h:
@@ -186,7 +196,12 @@ def sync_file(profile: Profile, name: str) -> Optional[str]:
         copy_atomic(hub_f, prof_f)
         remember(hub_f)
         return f"{name}: hub -> {profile.name}"
-    if h is None:
+    if h is None and p == b:
+        saved = _backup(prof_f, f"{name}.{profile.name}")
+        prof_f.unlink()
+        base_f.unlink()
+        return f"{name}: deleted from {profile.name} too, as in {hub_dir()} (backup in {saved})"
+    if h is None:  # new in the profile, or edited there since: an edit beats a deletion
         copy_atomic(prof_f, hub_f)
         remember(prof_f)
         return f"{name}: {profile.name} -> hub"
@@ -202,7 +217,7 @@ def sync_file(profile: Profile, name: str) -> Optional[str]:
     # Both changed (or no base yet).
     h_time, p_time = hub_f.stat().st_mtime, prof_f.stat().st_mtime
     loser = prof_f if h_time >= p_time else hub_f
-    loser_tag = profile.name if loser == prof_f else "hub"
+    backup_name = f"{name}.{profile.name if loser == prof_f else 'hub'}"
     if name in JSON_FILES:
         try:
             hub_d, prof_d = read_json_strict(hub_f), read_json_strict(prof_f)
@@ -214,14 +229,14 @@ def sync_file(profile: Profile, name: str) -> Optional[str]:
             done = f"{name}: merged edits from hub and {profile.name}"
             if clashes:
                 done += (f"; both changed {', '.join(clashes)}: kept the newer, backup of the other in "
-                         f"{_backup(loser, loser_tag)}")
+                         f"{_backup(loser, backup_name)}")
             write_text_atomic(hub_f, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
             os.utime(hub_f, (max(h_time, p_time),) * 2)  # as old as its last edit, for the next account's turn
             copy_atomic(hub_f, prof_f)
             remember(hub_f)
             return done
     winner = hub_f if loser == prof_f else prof_f
-    saved = _backup(loser, loser_tag)
+    saved = _backup(loser, backup_name)
     copy_atomic(winner, loser)
     remember(winner)
     return f"{name}: both sides changed; kept the newer one, backup of the other in {saved}"
@@ -241,18 +256,22 @@ def sync_files(profile: Profile) -> List[str]:
 def sync_all(profiles: List[Profile]) -> List[str]:
     """Sync the files of these accounts through the hub. The first pass collects what each of them
     changed; the second gives it to those whose turn came before."""
-    actions: List[str] = []
+    try:
+        actions = forget_if_wiped()
+    except OSError as e:
+        return [f"files not synced: {e}"]
     for _ in range(2):
-        done = len(actions)
+        fresh: List[str] = []
         for p in profiles:
             if p.is_hub or not p.dir.exists():
                 continue
             try:
-                actions += sync_files(p)
+                fresh += sync_files(p)
             except OSError as e:
-                actions.append(f"could not sync {p.name}: {e}")
-        if len(actions) == done:
+                fresh.append(f"could not sync {p.name}: {e}")
+        if not fresh:
             break
+        actions += [a for a in fresh if a not in actions]
     return actions
 
 
@@ -313,8 +332,8 @@ def create_dir(profile: Profile) -> List[str]:
     actions = []
     if seed_profile_json(profile):
         actions.append("seeded .claude.json")
+    actions += sync_all([profile])
     actions += ensure_links(profile)
-    actions += sync_files(profile)
     return actions
 
 
@@ -343,6 +362,6 @@ def link_problems(profile: Profile) -> List[str]:
         if not dst.is_symlink() or os.path.realpath(dst) != os.path.realpath(src):
             out.append(f"{item}/ is not shared")
     for name in SYNCED_FILES:
-        if (hub_dir() / name).exists() and _sha(hub_dir() / name) != _sha(profile.dir / name):
+        if _sha(hub_dir() / name) != _sha(profile.dir / name):
             out.append(f"{name} out of sync")
     return out
