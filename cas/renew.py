@@ -20,6 +20,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from calendar import timegm
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -99,6 +100,29 @@ def write_store(profile: Profile, where: str, data: Dict[str, Any]) -> bool:
 
 # --------------------------------------------------------------------------- renewing
 
+def _started(text: str) -> float:
+    return float(timegm(time.strptime(text, "%a %b %d %H:%M:%S %Y")))
+
+
+def session_alive(entry: Dict[str, Any]) -> bool:
+    """Whether the Claude Code that wrote this `sessions/<pid>.json` still runs. Its pid alone doesn't say:
+    after a crash or a restart another program can have it, so when that started has to match too.
+    Raises KeyError, TypeError or ValueError for an entry without a pid."""
+    pid = int(entry["pid"])
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass  # alive, but not ours to signal
+    try:  # Claude Code records what this same command answers
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        return abs(_started(entry["procStart"]) - _started(r.stdout.strip())) <= 2
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        return True  # can't tell (an older Claude Code doesn't record it): the pid has to do
+
+
 def claude_running(config_dir: Path) -> Optional[bool]:
     """Whether a Claude Code session runs on this config dir, from `<dir>/sessions/<pid>.json`.
     None when it can't tell (a Claude Code too old to keep that registry)."""
@@ -107,16 +131,10 @@ def claude_running(config_dir: Path) -> Optional[bool]:
         return None
     for f in reg.glob("*.json"):
         try:
-            pid = int(json.loads(f.read_text())["pid"])
+            if session_alive(json.loads(f.read_text())):
+                return True
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            continue  # left behind by a Claude Code that is gone
-        except OSError:
-            pass  # alive, but not ours to signal
-        return True
     return False
 
 

@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import __version__, agents, keychain, launchd, picker, planner, resets, shared, transfer
+from . import __version__, agents, keychain, launchd, picker, planner, renew, resets, shared, transfer
 from . import profiles as prof
 from .config import (
     NAME_RULES,
@@ -1213,18 +1213,10 @@ def open_elsewhere(cfg: Config, session: str, t: Path) -> bool:
         for f in reg.glob("*.json"):
             try:
                 e = json.loads(f.read_text())
-                pid = int(e["pid"])
+                if e["sessionId"] == session and int(e["pid"]) != os.getpid() and renew.session_alive(e):
+                    return True
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if e.get("sessionId") != session or pid == os.getpid():
-                continue
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                continue  # left behind by a Claude Code that is gone
-            except OSError:
-                pass  # alive, but not ours to signal
-            return True
     return False if seen else time.time() - last_activity(t) < 90
 
 

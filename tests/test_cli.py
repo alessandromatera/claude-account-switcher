@@ -521,6 +521,9 @@ class CliTest(IsolatedHome):
         self.assertFalse(cli.open_elsewhere(cfg, "s1", t), "a dead pid is a leftover")
         (reg / "1.json").write_text(json.dumps({"pid": os.getppid(), "sessionId": "s1"}))
         self.assertTrue(cli.open_elsewhere(cfg, "s1", t), "a live Claude Code holds it")
+        (reg / "1.json").write_text(json.dumps({"pid": os.getppid(), "sessionId": "s1",
+                                                "procStart": "Fri Dec  5 09:00:00 2025"}))
+        self.assertFalse(cli.open_elsewhere(cfg, "s1", t), "another program got the pid of one that is gone")
 
     def test_statusline_warns_about_running_agents_near_the_limit(self):
         p = self.add_profile()

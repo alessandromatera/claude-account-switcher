@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import time
 import unittest
 import urllib.error
@@ -83,6 +84,17 @@ class RenewTest(IsolatedHome):
         self.write_json(self.p.dir / "sessions" / f"{os.getpid()}.json", {"pid": 2 ** 22 + 7, "sessionId": "s"})
         with self.post():
             self.assertIsNone(renew.renew(self.p)[1])
+
+    def test_a_pid_taken_by_another_program_is_not_claude_code(self):
+        """After a crash or a restart, macOS gives the number in a leftover entry to something else."""
+        entry = {"pid": os.getpid(), "sessionId": "s"}
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True, text=True,
+                                 env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout.strip()
+        reg = self.p.dir / "sessions" / "1.json"
+        for start, running in ((started, True), ("Fri Dec  5 09:00:00 2025", False), ("another format", True),
+                               (None, True)):
+            self.write_json(reg, dict(entry, **({"procStart": start} if start else {})))
+            self.assertIs(renew.claude_running(self.p.dir), running, start)
 
     def test_never_when_it_cant_tell_or_claude_code_is_saving(self):
         self.write_json(self.cred, login(time.time() - 3600))
